@@ -40,6 +40,11 @@ from PyQt5.QtWidgets import (
     QAction,
     QProgressBar,
     QStyle,
+    QFrame,
+    QTabWidget,
+    QScrollArea,
+    QMenu,
+    QToolButton,
 )
 
 from PyQt5.QtCore import Qt, pyqtSlot, QTimer, QBuffer, QIODevice, QItemSelectionModel
@@ -71,6 +76,7 @@ from src.ui.subliminal_dialog import SubliminalDialog
 from src.utils.timeline_visualizer import visualize_track_timeline
 from src.ui.overlay_clip_dialog import OverlayClipDialog
 from src.ui.collapsible_box import CollapsibleBox
+from src.ui.studio_widgets import DraggableStepTreeView, TimelineSection
 from src.audio.sam_workbench.recovery import DEFAULT_AUTOSAVE_SECONDS, RecoveryStore
 
 
@@ -425,6 +431,16 @@ class TrackEditorApp(QMainWindow):
         edit_menu.addAction(self.redo_act)
         self._update_undo_redo_actions_state()
 
+        tools_menu = menubar.addMenu("Tools")
+        spec_menu_act = QAction(
+            self.style().standardIcon(QStyle.SP_FileDialogContentsView),
+            "Spectral Analyzer…",
+            self,
+        )
+        spec_menu_act.setStatusTip("Open High-Resolution Spectral Analyzer (non-modal)")
+        spec_menu_act.triggered.connect(self.open_spectral_analyzer)
+        tools_menu.addAction(spec_menu_act)
+
 
     def set_theme(self, name):
         apply_theme(QApplication.instance(), name)
@@ -523,6 +539,23 @@ class TrackEditorApp(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, "Timeline Error", f"Failed to display timeline: {e}")
 
+    def open_spectral_analyzer(self):
+        """Open the non-modal High-Resolution Spectral Analyzer window."""
+        from src.ui.spectral_analyzer_dialog import SpectralAnalyzerDialog
+
+        existing = getattr(self, "spectral_analyzer_dialog", None)
+        if existing and existing.isVisible():
+            existing.raise_()
+            existing.activateWindow()
+            return
+
+        dialog = SpectralAnalyzerDialog(self, app_ref=self)
+        dialog.setWindowModality(Qt.NonModal)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.destroyed.connect(lambda: setattr(self, "spectral_analyzer_dialog", None))
+        self.spectral_analyzer_dialog = dialog
+        dialog.show()
+
     def apply_preferences(self):
         app = QApplication.instance()
         if self.prefs.font_family or self.prefs.font_size:
@@ -536,12 +569,14 @@ class TrackEditorApp(QMainWindow):
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         main_layout = QVBoxLayout(central_widget)
+        main_layout.setContentsMargins(10, 8, 10, 8)
+        main_layout.setSpacing(8)
 
         # --- Toolbar for Tools ---
         toolbar = self.addToolBar("Tools")
         toolbar.setMovable(False)
         toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        
+
         noise_act = QAction(self.style().standardIcon(QStyle.SP_MediaVolume), "Noise Gen", self)
         noise_act.setStatusTip("Open Noise Generator")
         noise_act.triggered.connect(self.open_noise_generator)
@@ -572,99 +607,499 @@ class TrackEditorApp(QMainWindow):
         timeline_act.triggered.connect(self.open_timeline_visualizer)
         toolbar.addAction(timeline_act)
 
-        # --- Control Frame (Collapsible) ---
-        control_groupbox = CollapsibleBox("Controls")
-        control_layout = QHBoxLayout()
-        control_groupbox.setContentLayout(control_layout)
+        spec_act = QAction(self.style().standardIcon(QStyle.SP_FileDialogDetailedView), "Spectral Analyzer", self)
+        spec_act.setStatusTip("Open High-Resolution Spectral Analyzer")
+        spec_act.triggered.connect(self.open_spectral_analyzer)
+        toolbar.addAction(spec_act)
 
-        # We'll place the controls and the rest of the UI in a vertical splitter
-        # so the user can resize the top controls to occupy less space.
-        vertical_splitter = QSplitter(Qt.Vertical)
-        vertical_splitter.addWidget(control_groupbox)
-        main_layout.addWidget(vertical_splitter, 1)
+        # --- Top Studio Transport & Generate Bar ---
+        transport_bar = QFrame()
+        transport_bar.setObjectName("transportBar")
+        transport_layout = QHBoxLayout(transport_bar)
+        transport_layout.setContentsMargins(10, 6, 10, 6)
+        transport_layout.setSpacing(8)
 
-        # File Operations Group
-        file_ops_group = QGroupBox("File Operations")
-        file_ops_layout = QVBoxLayout(file_ops_group)
-        
-        self.new_file_button = QPushButton(self.style().standardIcon(QStyle.SP_FileIcon), "New File")
-        self.new_file_button.clicked.connect(self.new_file)
-        file_ops_layout.addWidget(self.new_file_button)
+        self.test_step_play_pause_button = QPushButton("Play")
+        self.test_step_play_pause_button.setObjectName("toolAction")
+        self.test_step_play_pause_button.setToolTip("Play / Pause step preview")
+        self.test_step_play_pause_button.setMinimumWidth(54)
+        self.test_step_play_pause_button.clicked.connect(self.on_play_pause_step_test)
+        transport_layout.addWidget(self.test_step_play_pause_button)
 
-        self.save_button = QPushButton(self.style().standardIcon(QStyle.SP_DialogSaveButton), "Save")
-        self.save_button.clicked.connect(self.save_json)
-        file_ops_layout.addWidget(self.save_button)
+        self.test_step_stop_button = QPushButton("■")
+        self.test_step_stop_button.setObjectName("toolAction")
+        self.test_step_stop_button.setToolTip("Stop step preview")
+        self.test_step_stop_button.setFixedWidth(34)
+        self.test_step_stop_button.clicked.connect(self.on_stop_step_test)
+        transport_layout.addWidget(self.test_step_stop_button)
 
-        self.save_as_button = QPushButton(self.style().standardIcon(QStyle.SP_DialogSaveButton), "Save As")
-        self.save_as_button.clicked.connect(self.save_json_as)
-        file_ops_layout.addWidget(self.save_as_button)
+        self.test_step_reset_button = QPushButton("↺")
+        self.test_step_reset_button.setObjectName("toolAction")
+        self.test_step_reset_button.setToolTip("Reset step preview audio")
+        self.test_step_reset_button.setFixedWidth(34)
+        self.test_step_reset_button.clicked.connect(self.on_reset_step_test)
+        transport_layout.addWidget(self.test_step_reset_button)
 
-        self.load_button = QPushButton(self.style().standardIcon(QStyle.SP_DialogOpenButton), "Load File")
-        self.load_button.clicked.connect(self.load_json)
-        file_ops_layout.addWidget(self.load_button)
-        
-        file_ops_layout.addStretch(1)
-        control_layout.addWidget(file_ops_group)
+        self.test_step_time_label = QLabel("00:00.0 / 00:00.0")
+        self.test_step_time_label.setObjectName("monoTimeLabel")
+        self.test_step_time_label.setMinimumWidth(120)
+        transport_layout.addWidget(self.test_step_time_label)
 
-        # Global Settings
-        globals_groupbox = QGroupBox("Global Settings")
+        self.test_step_time_slider = QSlider(Qt.Horizontal)
+        self.test_step_time_slider.sliderMoved.connect(self.on_test_slider_moved)
+        self.test_step_time_slider.sliderReleased.connect(self.on_test_slider_released)
+        transport_layout.addWidget(self.test_step_time_slider, 1)
+
+        preview_dur_lbl = QLabel("Preview:")
+        preview_dur_lbl.setObjectName("mutedLabel")
+        transport_layout.addWidget(preview_dur_lbl)
+        self.test_step_duration_spin = QDoubleSpinBox()
+        self.test_step_duration_spin.setDecimals(1)
+        self.test_step_duration_spin.setRange(0.0, 9999.0)
+        self.test_step_duration_spin.setSuffix(" s")
+        self.test_step_duration_spin.setValue(self.test_step_duration)
+        self.test_step_duration_spin.setMaximumWidth(86)
+        self.test_step_duration_spin.setToolTip("Preview duration (0 = full step)")
+        self.test_step_duration_spin.valueChanged.connect(self.on_test_duration_changed)
+        transport_layout.addWidget(self.test_step_duration_spin)
+
+        self.generate_button = QPushButton("▶▶  Generate Audio")
+        self.generate_button.setObjectName("primaryAction")
+        self.generate_button.setMinimumHeight(34)
+        self.generate_button.setToolTip("Generate audio for the entire track")
+        self.generate_button.clicked.connect(self.generate_audio_action)
+        transport_layout.addWidget(self.generate_button)
+
+        self.generate_selected_button = QPushButton("Selected")
+        self.generate_selected_button.setMinimumHeight(34)
+        self.generate_selected_button.setToolTip("Generate audio for selected steps only")
+        self.generate_selected_button.clicked.connect(self.generate_selected_audio_action)
+        transport_layout.addWidget(self.generate_selected_button)
+
+        main_layout.addWidget(transport_bar)
+
+        # --- Collapsible Entrainment Timeline ---
+        self.timeline_section = TimelineSection(self)
+        self.timeline_section.stepSelected.connect(self._on_timeline_step_selected)
+        main_layout.addWidget(self.timeline_section)
+
+        # --- Main 3-Column Workspace Splitter ---
+        main_splitter = QSplitter(Qt.Horizontal)
+        main_layout.addWidget(main_splitter, 1)
+
+        # =====================================================================
+        # COLUMN 1 (LEFT): STEPS (Drag-and-Drop Reorderable)
+        # =====================================================================
+        steps_outer_widget = QWidget()
+        steps_outer_layout = QVBoxLayout(steps_outer_widget)
+        steps_outer_layout.setContentsMargins(0, 0, 0, 0)
+        steps_outer_widget.setMinimumWidth(220)
+        main_splitter.addWidget(steps_outer_widget)
+
+        self.steps_groupbox = QGroupBox("STEPS (0)")
+        steps_groupbox_layout = QVBoxLayout(self.steps_groupbox)
+        steps_groupbox_layout.setContentsMargins(8, 10, 8, 8)
+        steps_groupbox_layout.setSpacing(6)
+        steps_outer_layout.addWidget(self.steps_groupbox)
+
+        # Compact Steps action bar
+        steps_toolbar = QHBoxLayout()
+        steps_toolbar.setContentsMargins(0, 0, 0, 0)
+        steps_toolbar.setSpacing(2)
+
+        self.add_step_button = QPushButton("+ Add Step")
+        self.add_step_button.setObjectName("toolAction")
+        self.add_step_button.clicked.connect(self.add_step)
+        steps_toolbar.addWidget(self.add_step_button)
+
+        self.remove_step_button = QPushButton("Delete")
+        self.remove_step_button.setObjectName("toolAction")
+        self.remove_step_button.clicked.connect(self.remove_step)
+        steps_toolbar.addWidget(self.remove_step_button)
+
+        self.edit_duration_button = QPushButton("Dur")
+        self.edit_duration_button.setObjectName("toolAction")
+        self.edit_duration_button.setToolTip("Edit Step Duration")
+        self.edit_duration_button.clicked.connect(self.edit_step_duration)
+        steps_toolbar.addWidget(self.edit_duration_button)
+
+        self.edit_description_button = QPushButton("Desc")
+        self.edit_description_button.setObjectName("toolAction")
+        self.edit_description_button.setToolTip("Edit Step Description")
+        self.edit_description_button.clicked.connect(self.edit_step_description)
+        steps_toolbar.addWidget(self.edit_description_button)
+
+        steps_toolbar.addStretch(1)
+
+        # Secondary step buttons kept as real buttons (for state sync) and surfaced via overflow menu
+        self.load_external_step_button = QPushButton("Load External Step", self)
+        self.load_external_step_button.clicked.connect(self.load_external_step)
+        self.load_external_step_button.hide()
+
+        self.duplicate_step_button = QPushButton("Duplicate Step", self)
+        self.duplicate_step_button.clicked.connect(self.duplicate_step)
+        self.duplicate_step_button.hide()
+
+        self.create_end_state_button = QPushButton("Create End State Step", self)
+        self.create_end_state_button.clicked.connect(self.create_end_state_step)
+        self.create_end_state_button.hide()
+
+        self.move_step_up_button = QPushButton("Move Up", self)
+        self.move_step_up_button.clicked.connect(lambda: self.move_step(-1))
+        self.move_step_up_button.hide()
+
+        self.move_step_down_button = QPushButton("Move Down", self)
+        self.move_step_down_button.clicked.connect(lambda: self.move_step(1))
+        self.move_step_down_button.hide()
+
+        self.steps_more_btn = QToolButton()
+        self.steps_more_btn.setText("⋯")
+        self.steps_more_btn.setToolTip("More step actions")
+        self.steps_more_btn.setPopupMode(QToolButton.InstantPopup)
+        steps_more_menu = QMenu(self.steps_more_btn)
+        act_dup_step = steps_more_menu.addAction("Duplicate Step", self.duplicate_step)
+        act_end_step = steps_more_menu.addAction("Create End State Step", self.create_end_state_step)
+        act_load_ext = steps_more_menu.addAction("Load External Step…", self.load_external_step)
+        steps_more_menu.addSeparator()
+        act_step_up = steps_more_menu.addAction("Move Up", lambda: self.move_step(-1))
+        act_step_down = steps_more_menu.addAction("Move Down", lambda: self.move_step(1))
+
+        def _sync_step_menu():
+            act_dup_step.setEnabled(self.duplicate_step_button.isEnabled())
+            act_end_step.setEnabled(self.create_end_state_button.isEnabled())
+            act_load_ext.setEnabled(self.load_external_step_button.isEnabled())
+            act_step_up.setEnabled(self.move_step_up_button.isEnabled())
+            act_step_down.setEnabled(self.move_step_down_button.isEnabled())
+
+        steps_more_menu.aboutToShow.connect(_sync_step_menu)
+        self.steps_more_btn.setMenu(steps_more_menu)
+        steps_toolbar.addWidget(self.steps_more_btn)
+        steps_groupbox_layout.addLayout(steps_toolbar)
+
+        self.step_model = StepModel(self.track_data.get("steps", []))
+        self.steps_tree = DraggableStepTreeView()
+        self.steps_tree.setModel(self.step_model)
+        self.steps_tree.setRootIsDecorated(False)
+        self.steps_tree.setUniformRowHeights(False)
+        self.steps_tree.setAlternatingRowColors(True)
+        self.steps_tree.setColumnWidth(0, 74)
+        self.steps_tree.setColumnWidth(1, 140)
+        self.steps_tree.setColumnWidth(2, 56)
+        self.steps_tree.header().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.steps_tree.setItemDelegate(HTMLDelegate(self.steps_tree))
+        self.steps_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.steps_tree.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        )
+        self.steps_tree.selectionModel().selectionChanged.connect(
+            lambda *_: self.on_step_select()
+        )
+        self.steps_tree.stepReordered.connect(self.reorder_step)
+        self.step_model.dataChanged.connect(lambda *_: self._push_history_state())
+        steps_groupbox_layout.addWidget(self.steps_tree, 1)
+
+        steps_footer = QVBoxLayout()
+        steps_footer.setSpacing(2)
+        self.total_duration_label = QLabel("Total Duration: 0.00 s")
+        self.total_duration_label.setObjectName("sectionTitle")
+        steps_footer.addWidget(self.total_duration_label)
+
+        self.test_step_loaded_label = QLabel("No step loaded for preview.")
+        self.test_step_loaded_label.setObjectName("mutedLabel")
+        self.test_step_loaded_label.setWordWrap(True)
+        steps_footer.addWidget(self.test_step_loaded_label)
+        steps_groupbox_layout.addLayout(steps_footer)
+
+        # =====================================================================
+        # COLUMN 2 (MIDDLE): VOICES (TOP) + OVERLAY CLIPS (BOTTOM)
+        # =====================================================================
+        center_splitter = QSplitter(Qt.Vertical)
+        main_splitter.addWidget(center_splitter)
+
+        # --- Voices Panel ---
+        self.voices_groupbox = QGroupBox("VOICES")
+        voices_groupbox_layout = QVBoxLayout(self.voices_groupbox)
+        voices_groupbox_layout.setContentsMargins(8, 10, 8, 8)
+        voices_groupbox_layout.setSpacing(6)
+        center_splitter.addWidget(self.voices_groupbox)
+
+        voices_toolbar = QHBoxLayout()
+        voices_toolbar.setContentsMargins(0, 0, 0, 0)
+        voices_toolbar.setSpacing(2)
+
+        self.add_voice_button = QPushButton("+ Add Voice")
+        self.add_voice_button.setObjectName("toolAction")
+        self.add_voice_button.clicked.connect(self.add_voice)
+        voices_toolbar.addWidget(self.add_voice_button)
+
+        self.edit_voice_button = QPushButton("Edit")
+        self.edit_voice_button.setObjectName("toolAction")
+        self.edit_voice_button.clicked.connect(self.edit_voice)
+        voices_toolbar.addWidget(self.edit_voice_button)
+
+        self.remove_voice_button = QPushButton("Delete")
+        self.remove_voice_button.setObjectName("toolAction")
+        self.remove_voice_button.clicked.connect(self.remove_voice)
+        voices_toolbar.addWidget(self.remove_voice_button)
+
+        self.group_swap_button = QPushButton("⇄ Swap")
+        self.group_swap_button.setObjectName("toolAction")
+        self.group_swap_button.setToolTip("Swap transition start/end parameters for selected voices")
+        self.group_swap_button.clicked.connect(self.group_swap_transition_parameters)
+        voices_toolbar.addWidget(self.group_swap_button)
+
+        self.duplicate_voice_button = QPushButton("Duplicate")
+        self.duplicate_voice_button.setObjectName("toolAction")
+        self.duplicate_voice_button.clicked.connect(self.duplicate_voice)
+        voices_toolbar.addWidget(self.duplicate_voice_button)
+
+        voices_toolbar.addStretch(1)
+
+        # Secondary voice buttons kept for state sync and surfaced in overflow menu
+        self.group_edit_button = QPushButton("Group Edit", self)
+        self.group_edit_button.clicked.connect(self.group_edit_voices)
+        self.group_edit_button.hide()
+
+        self.copy_voices_button = QPushButton("Copy Voice(s)", self)
+        self.copy_voices_button.clicked.connect(self.copy_selected_voices)
+        self.copy_voices_button.hide()
+
+        self.paste_voices_button = QPushButton("Paste Voice(s)", self)
+        self.paste_voices_button.clicked.connect(self.paste_copied_voices)
+        self.paste_voices_button.hide()
+
+        self.save_voices_button = QPushButton("Save Voices", self)
+        self.save_voices_button.clicked.connect(self.save_selected_voices)
+        self.save_voices_button.hide()
+
+        self.load_voices_button = QPushButton("Load Voices", self)
+        self.load_voices_button.clicked.connect(self.load_voices_from_file)
+        self.load_voices_button.hide()
+
+        self.move_voice_up_button = QPushButton("Move Up", self)
+        self.move_voice_up_button.clicked.connect(lambda: self.move_voice(-1))
+        self.move_voice_up_button.hide()
+
+        self.move_voice_down_button = QPushButton("Move Down", self)
+        self.move_voice_down_button.clicked.connect(lambda: self.move_voice(1))
+        self.move_voice_down_button.hide()
+
+        self.voices_more_btn = QToolButton()
+        self.voices_more_btn.setText("⋯")
+        self.voices_more_btn.setToolTip("More voice actions")
+        self.voices_more_btn.setPopupMode(QToolButton.InstantPopup)
+        voices_more_menu = QMenu(self.voices_more_btn)
+        act_group_edit = voices_more_menu.addAction("Group Edit…", self.group_edit_voices)
+        voices_more_menu.addSeparator()
+        act_copy_v = voices_more_menu.addAction("Copy Voice(s)", self.copy_selected_voices)
+        act_paste_v = voices_more_menu.addAction("Paste Voice(s)", self.paste_copied_voices)
+        voices_more_menu.addSeparator()
+        act_save_v = voices_more_menu.addAction("Save Voices…", self.save_selected_voices)
+        act_load_v = voices_more_menu.addAction("Load Voices…", self.load_voices_from_file)
+        voices_more_menu.addSeparator()
+        act_v_up = voices_more_menu.addAction("Move Up", lambda: self.move_voice(-1))
+        act_v_down = voices_more_menu.addAction("Move Down", lambda: self.move_voice(1))
+
+        def _sync_voice_menu():
+            act_group_edit.setEnabled(self.group_edit_button.isEnabled())
+            act_copy_v.setEnabled(self.copy_voices_button.isEnabled())
+            act_paste_v.setEnabled(self.paste_voices_button.isEnabled())
+            act_save_v.setEnabled(self.save_voices_button.isEnabled())
+            act_load_v.setEnabled(self.load_voices_button.isEnabled())
+            act_v_up.setEnabled(self.move_voice_up_button.isEnabled())
+            act_v_down.setEnabled(self.move_voice_down_button.isEnabled())
+
+        voices_more_menu.aboutToShow.connect(_sync_voice_menu)
+        self.voices_more_btn.setMenu(voices_more_menu)
+        voices_toolbar.addWidget(self.voices_more_btn)
+        voices_groupbox_layout.addLayout(voices_toolbar)
+
+        self.voice_model = VoiceModel([])
+        self.voices_tree = QTreeView()
+        self.voices_tree.setModel(self.voice_model)
+        self.voices_tree.setRootIsDecorated(False)
+        self.voices_tree.setUniformRowHeights(False)
+        self.voices_tree.setAlternatingRowColors(True)
+        self.voices_tree.setColumnWidth(0, 140)
+        self.voices_tree.setColumnWidth(1, 95)
+        self.voices_tree.setColumnWidth(2, 85)
+        self.voices_tree.setColumnWidth(3, 75)
+        self.voices_tree.setColumnWidth(4, 70)
+        self.voices_tree.setColumnWidth(5, 70)
+        self.voices_tree.setColumnWidth(6, 140)
+        self.voices_tree.header().setStretchLastSection(True)
+        self.voices_tree.setItemDelegate(HTMLDelegate(self.voices_tree))
+        self.voices_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.voices_tree.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        )
+        self.voices_tree.selectionModel().selectionChanged.connect(
+            lambda *_: self.on_voice_select()
+        )
+        self.voice_model.dataChanged.connect(lambda *_: self._push_history_state())
+        voices_groupbox_layout.addWidget(self.voices_tree, 1)
+
+        # --- Overlay Clips Panel ---
+        self.clips_groupbox = QGroupBox("OVERLAY CLIPS (0)")
+        clips_groupbox_layout = QVBoxLayout(self.clips_groupbox)
+        clips_groupbox_layout.setContentsMargins(8, 10, 8, 8)
+        clips_groupbox_layout.setSpacing(6)
+        center_splitter.addWidget(self.clips_groupbox)
+
+        clips_toolbar = QHBoxLayout()
+        clips_toolbar.setContentsMargins(0, 0, 0, 0)
+        clips_toolbar.setSpacing(2)
+
+        self.add_clip_button = QPushButton("+ Add Clip")
+        self.add_clip_button.setObjectName("toolAction")
+        self.add_clip_button.clicked.connect(self.add_clip)
+        clips_toolbar.addWidget(self.add_clip_button)
+
+        self.edit_clip_button = QPushButton("Edit")
+        self.edit_clip_button.setObjectName("toolAction")
+        self.edit_clip_button.clicked.connect(self.edit_clip)
+        clips_toolbar.addWidget(self.edit_clip_button)
+
+        self.play_clip_button = QPushButton("Start Clip")
+        self.play_clip_button.setObjectName("toolAction")
+        self.play_clip_button.clicked.connect(self.on_start_stop_clip)
+        clips_toolbar.addWidget(self.play_clip_button)
+
+        clips_toolbar.addStretch(1)
+
+        self.remove_clip_button = QPushButton("Delete")
+        self.remove_clip_button.setObjectName("toolAction")
+        self.remove_clip_button.clicked.connect(self.remove_clip)
+        clips_toolbar.addWidget(self.remove_clip_button)
+        clips_groupbox_layout.addLayout(clips_toolbar)
+
+        self.clips_tree = QTreeWidget()
+        self.clips_tree.setColumnCount(9)
+        self.clips_tree.setAlternatingRowColors(True)
+        self.clips_tree.setHeaderLabels([
+            "File",
+            "Description",
+            "Start",
+            "Duration",
+            "Finish",
+            "Amp",
+            "Pan",
+            "FadeIn",
+            "FadeOut",
+        ])
+        self.clips_tree.setItemDelegate(HTMLDelegate(self.clips_tree))
+        self.clips_tree.setSelectionMode(QTreeWidget.ExtendedSelection)
+        self.clips_tree.itemSelectionChanged.connect(self.on_clip_select)
+        self.clips_tree.itemChanged.connect(self.on_clip_item_changed)
+        self.clips_tree.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        )
+        clips_groupbox_layout.addWidget(self.clips_tree, 1)
+
+        center_splitter.setSizes([380, 180])
+
+        # =====================================================================
+        # COLUMN 3 (RIGHT): SELECTED VOICE DETAILS (Inspector + Project Settings)
+        # =====================================================================
+        self.voice_details_groupbox = QGroupBox("SELECTED VOICE DETAILS")
+        voice_details_groupbox_layout = QVBoxLayout(self.voice_details_groupbox)
+        voice_details_groupbox_layout.setContentsMargins(8, 10, 8, 8)
+        voice_details_groupbox_layout.setSpacing(6)
+        main_splitter.addWidget(self.voice_details_groupbox)
+
+        self.right_tabs = QTabWidget()
+        voice_details_groupbox_layout.addWidget(self.right_tabs, 1)
+
+        # Tab 1: Inspector
+        inspector_tab = QWidget()
+        inspector_layout = QVBoxLayout(inspector_tab)
+        inspector_layout.setContentsMargins(6, 6, 6, 6)
+        inspector_layout.setSpacing(6)
+        self.voice_details_text = QTextEdit()
+        self.voice_details_text.setReadOnly(True)
+        self.voice_details_text.setFont(QFont("Consolas", 9))
+        self.voice_details_text.setLineWrapMode(QTextEdit.WidgetWidth)
+        inspector_layout.addWidget(self.voice_details_text, 1)
+        self.right_tabs.addTab(inspector_tab, "Inspector")
+
+        # Tab 2: Project Settings (Global Settings + File Ops)
+        settings_scroll = QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_content = QWidget()
+        settings_vbox = QVBoxLayout(settings_content)
+        settings_vbox.setContentsMargins(6, 6, 6, 6)
+        settings_vbox.setSpacing(10)
+
+        # Output & Audio Settings
         globals_layout = QGridLayout()
-        globals_groupbox.setLayout(globals_layout)
-        
+        globals_layout.setSpacing(6)
+
         globals_layout.addWidget(QLabel("Sample Rate:"), 0, 0)
         self.sr_entry = QLineEdit(str(DEFAULT_SAMPLE_RATE))
         self.sr_entry.setValidator(self.int_validator_positive)
         self.sr_entry.setToolTip("Audio sample rate (Hz)")
-        globals_layout.addWidget(self.sr_entry, 0, 1)
-        
+        self.sr_entry.editingFinished.connect(self._update_studio_status_bar)
+        globals_layout.addWidget(self.sr_entry, 0, 1, 1, 2)
+
         globals_layout.addWidget(QLabel("Crossfade (s):"), 1, 0)
         self.cf_entry = QLineEdit(str(DEFAULT_CROSSFADE))
         self.cf_entry.setValidator(self.double_validator_non_negative)
         self.cf_entry.setToolTip("Default crossfade duration between steps")
-        globals_layout.addWidget(self.cf_entry, 1, 1)
+        globals_layout.addWidget(self.cf_entry, 1, 1, 1, 2)
 
-        globals_layout.addWidget(QLabel("Crossfade Overlap (0-1):"), 1, 2)
+        globals_layout.addWidget(QLabel("CF Overlap (0-1):"), 2, 0)
         self.cf_overlap_entry = QLineEdit(str(DEFAULT_CROSSFADE_OVERLAP))
         self.cf_overlap_entry.setValidator(self.double_validator_non_negative)
         self.cf_overlap_entry.setToolTip(
             "Fraction of crossfade duration that overlaps adjacent steps. 1.0 = full overlap, 0.0 = no overlap."
         )
-        globals_layout.addWidget(self.cf_overlap_entry, 1, 3)
-        
-        globals_layout.addWidget(QLabel("Output File:"), 2, 0)
+        globals_layout.addWidget(self.cf_overlap_entry, 2, 1, 1, 2)
+
+        globals_layout.addWidget(QLabel("Output File:"), 3, 0)
         self.outfile_entry = QLineEdit("my_track.wav")
         self.outfile_entry.setToolTip("Filename for the generated audio")
-        globals_layout.addWidget(self.outfile_entry, 2, 1)
-        self.browse_outfile_button = QPushButton("Browse...")
+        globals_layout.addWidget(self.outfile_entry, 3, 1)
+        self.browse_outfile_button = QPushButton("…")
+        self.browse_outfile_button.setFixedWidth(30)
+        self.browse_outfile_button.setToolTip("Browse output file")
         self.browse_outfile_button.clicked.connect(self.browse_outfile)
-        globals_layout.addWidget(self.browse_outfile_button, 2, 2)
+        globals_layout.addWidget(self.browse_outfile_button, 3, 2)
 
-        globals_layout.addWidget(QLabel("Noise Preset:"), 3, 0)
+        globals_layout.addWidget(QLabel("Noise Preset:"), 4, 0)
         self.noise_file_entry = QLineEdit()
         self.noise_file_entry.setToolTip("Path to background noise preset")
-        globals_layout.addWidget(self.noise_file_entry, 3, 1)
-        self.browse_noise_button = QPushButton("Browse...")
+        self.noise_file_entry.editingFinished.connect(self._update_studio_status_bar)
+        globals_layout.addWidget(self.noise_file_entry, 4, 1)
+        self.browse_noise_button = QPushButton("…")
+        self.browse_noise_button.setFixedWidth(30)
+        self.browse_noise_button.setToolTip("Browse noise preset")
         self.browse_noise_button.clicked.connect(self.browse_noise_file)
-        globals_layout.addWidget(self.browse_noise_button, 3, 2)
+        globals_layout.addWidget(self.browse_noise_button, 4, 2)
 
-        globals_layout.addWidget(QLabel("Noise Amp:"), 4, 0)
+        globals_layout.addWidget(QLabel("Noise Amp:"), 5, 0)
         self.noise_amp_entry = QLineEdit("0.0")
         self.noise_amp_entry.setValidator(self.double_validator)
         self.noise_amp_entry.setToolTip("Amplitude adjustment for background noise")
-        globals_layout.addWidget(self.noise_amp_entry, 4, 1)
+        globals_layout.addWidget(self.noise_amp_entry, 5, 1, 1, 2)
+        globals_layout.setColumnStretch(1, 1)
+        settings_vbox.addLayout(globals_layout)
 
+        # Parallel & Loudness Continuity Options
         parallel_layout = QGridLayout()
+        parallel_layout.setSpacing(6)
         self.parallel_checkbox = QCheckBox("Enable parallel voice rendering")
         self.parallel_checkbox.setToolTip(
             "Process multiple voices concurrently for each step.\n"
             "When disabled, voices are generated sequentially."
         )
         self.parallel_checkbox.toggled.connect(self._update_parallel_controls_enabled)
+        self.parallel_checkbox.toggled.connect(lambda *_: self._update_studio_status_bar())
         parallel_layout.addWidget(self.parallel_checkbox, 0, 0, 1, 2)
 
         self.parallel_options_widget = QWidget()
         parallel_options_layout = QGridLayout(self.parallel_options_widget)
         parallel_options_layout.setContentsMargins(0, 0, 0, 0)
+        parallel_options_layout.setSpacing(6)
 
         parallel_options_layout.addWidget(QLabel("Parallel workers:"), 0, 0)
         self.parallel_workers_spin = QSpinBox()
@@ -701,7 +1136,6 @@ class TrackEditorApp(QMainWindow):
         parallel_options_layout.addWidget(self.parallel_backend_combo, 2, 1)
 
         parallel_layout.addWidget(self.parallel_options_widget, 1, 0, 3, 2)
-
         self._update_parallel_controls_enabled()
 
         continuity_tooltip = (
@@ -714,9 +1148,12 @@ class TrackEditorApp(QMainWindow):
         self.preserve_relative_step_loudness_checkbox.toggled.connect(
             self._update_continuity_controls_enabled
         )
+        self.preserve_relative_step_loudness_checkbox.toggled.connect(
+            lambda *_: self._update_studio_status_bar()
+        )
         parallel_layout.addWidget(self.preserve_relative_step_loudness_checkbox, 4, 0, 1, 2)
 
-        parallel_layout.addWidget(QLabel("Max adjustment / step (dB):"), 5, 0)
+        parallel_layout.addWidget(QLabel("Max adj / step (dB):"), 5, 0)
         self.continuity_max_db_step_spin = QDoubleSpinBox()
         self.continuity_max_db_step_spin.setRange(0.1, 24.0)
         self.continuity_max_db_step_spin.setDecimals(2)
@@ -732,302 +1169,96 @@ class TrackEditorApp(QMainWindow):
         self.continuity_window_ms_spin.setToolTip(continuity_tooltip)
         parallel_layout.addWidget(self.continuity_window_ms_spin, 6, 1)
         self._update_continuity_controls_enabled()
+        settings_vbox.addLayout(parallel_layout)
 
-        # Add a spacer to the right to prevent text fields from stretching too far
-        globals_layout.setColumnStretch(1, 1)
-        globals_layout.setColumnStretch(3, 1)
-        globals_layout.addLayout(parallel_layout, 0, 3, 7, 1)
-        control_layout.addWidget(globals_groupbox, 2)
+        # Quick File Actions
+        file_ops_grid = QGridLayout()
+        file_ops_grid.setSpacing(6)
+        self.new_file_button = QPushButton("New")
+        self.new_file_button.clicked.connect(self.new_file)
+        self.load_button = QPushButton("Load")
+        self.load_button.clicked.connect(self.load_json)
+        self.save_button = QPushButton("Save")
+        self.save_button.clicked.connect(self.save_json)
+        self.save_as_button = QPushButton("Save As")
+        self.save_as_button.clicked.connect(self.save_json_as)
+        file_ops_grid.addWidget(self.new_file_button, 0, 0)
+        file_ops_grid.addWidget(self.load_button, 0, 1)
+        file_ops_grid.addWidget(self.save_button, 1, 0)
+        file_ops_grid.addWidget(self.save_as_button, 1, 1)
+        settings_vbox.addLayout(file_ops_grid)
+        settings_vbox.addStretch(1)
 
-        # Generate Button
-        generate_frame = QWidget()
-        generate_layout = QVBoxLayout(generate_frame)
-        generate_layout.addStretch(1)
-        
-        self.generate_button = QPushButton(self.style().standardIcon(QStyle.SP_MediaPlay), "Generate Audio")
-        self.generate_button.setMinimumHeight(40)
-        self.generate_button.setToolTip("Generate audio for the entire track")
-        self.generate_button.clicked.connect(self.generate_audio_action)
-        generate_layout.addWidget(self.generate_button)
+        settings_scroll.setWidget(settings_content)
+        self.right_tabs.addTab(settings_scroll, "Project Settings")
 
-        self.generate_selected_button = QPushButton(self.style().standardIcon(QStyle.SP_MediaSkipForward), "Generate Selected")
-        self.generate_selected_button.setMinimumHeight(40)
-        self.generate_selected_button.setToolTip("Generate audio for selected steps only")
-        self.generate_selected_button.clicked.connect(self.generate_selected_audio_action)
-        generate_layout.addWidget(self.generate_selected_button)
+        main_splitter.setSizes([310, 560, 320])
+
+        # --- Status Bar Studio Info & Render Progress ---
+        self.studio_status_label = QLabel("")
+        self.studio_status_label.setObjectName("mutedLabel")
+        self.statusBar().addWidget(self.studio_status_label, 1)
 
         self.generate_progress_bar = QProgressBar()
         self.generate_progress_bar.setRange(0, 100)
         self.generate_progress_bar.setValue(0)
+        self.generate_progress_bar.setMaximumWidth(180)
         self.generate_progress_bar.setVisible(False)
-        generate_layout.addWidget(self.generate_progress_bar)
-        
-        control_layout.addWidget(generate_frame)
+        self.statusBar().addPermanentWidget(self.generate_progress_bar)
 
-        # --- Main Paned Window (Splitter) ---
-        main_splitter = QSplitter(Qt.Horizontal)
-        vertical_splitter.addWidget(main_splitter)
-        steps_outer_widget = QWidget()
-        steps_outer_layout = QVBoxLayout(steps_outer_widget)
-        steps_outer_layout.setContentsMargins(0,0,0,0)
-        main_splitter.addWidget(steps_outer_widget)
-        # Allow steps pane to shrink well below half the window width
-        steps_outer_widget.setMinimumWidth(150)
-        steps_groupbox = QGroupBox("Steps")
-        steps_groupbox_layout = QVBoxLayout(steps_groupbox)
-        steps_outer_layout.addWidget(steps_groupbox)
-        self.step_model = StepModel(self.track_data.get("steps", []))
-        self.steps_tree = QTreeView()
-        self.steps_tree.setModel(self.step_model)
-        self.steps_tree.setRootIsDecorated(False)
-        self.steps_tree.setModel(self.step_model)
-        self.steps_tree.setRootIsDecorated(False)
-        self.steps_tree.setUniformRowHeights(False)
-        self.steps_tree.setColumnWidth(0, 80)
-        self.steps_tree.setColumnWidth(1, 150)
-        self.steps_tree.setColumnWidth(2, 60)
-        self.steps_tree.header().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.steps_tree.setItemDelegate(HTMLDelegate(self.steps_tree))
-        self.steps_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.steps_tree.setEditTriggers(
-            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        self._update_studio_status_bar()
+
+    def _update_studio_status_bar(self):
+        if not hasattr(self, "studio_status_label"):
+            return
+        sr_txt = self.sr_entry.text().strip() if hasattr(self, "sr_entry") else str(DEFAULT_SAMPLE_RATE)
+        try:
+            sr_khz = f"{int(sr_txt) / 1000.0:g} kHz"
+        except (TypeError, ValueError):
+            sr_khz = f"{sr_txt} Hz"
+        par_on = (
+            "ON"
+            if (hasattr(self, "parallel_checkbox") and self.parallel_checkbox.isChecked())
+            else "OFF"
         )
-        self.steps_tree.selectionModel().selectionChanged.connect(
-            lambda *_: self.on_step_select()
+        cont_on = (
+            "ON"
+            if (
+                hasattr(self, "preserve_relative_step_loudness_checkbox")
+                and self.preserve_relative_step_loudness_checkbox.isChecked()
+            )
+            else "OFF"
         )
-        self.step_model.dataChanged.connect(lambda *_: self._push_history_state())
-
-        steps_content_layout = QHBoxLayout()
-        steps_button_layout = QVBoxLayout()
-
-        self.add_step_button = QPushButton("Add Step")
-        self.load_external_step_button = QPushButton("Load External Step")
-        self.duplicate_step_button = QPushButton("Duplicate Step")
-        self.create_end_state_button = QPushButton("Create End State Step")
-        self.remove_step_button = QPushButton("Remove Step(s)")
-        self.add_step_button.clicked.connect(self.add_step)
-        self.load_external_step_button.clicked.connect(self.load_external_step)
-        self.duplicate_step_button.clicked.connect(self.duplicate_step)
-        self.create_end_state_button.clicked.connect(self.create_end_state_step)
-        self.remove_step_button.clicked.connect(self.remove_step)
-
-        self.edit_duration_button = QPushButton("Edit Duration")
-        self.edit_description_button = QPushButton("Edit Description")
-        self.move_step_up_button = QPushButton("Move Up")
-        self.move_step_down_button = QPushButton("Move Down")
-        self.edit_duration_button.clicked.connect(self.edit_step_duration)
-        self.edit_description_button.clicked.connect(self.edit_step_description)
-        self.move_step_up_button.clicked.connect(lambda: self.move_step(-1))
-        self.move_step_down_button.clicked.connect(lambda: self.move_step(1))
-
-        steps_button_layout.addWidget(self.add_step_button)
-        steps_button_layout.addWidget(self.load_external_step_button)
-        steps_button_layout.addWidget(self.duplicate_step_button)
-        steps_button_layout.addWidget(self.create_end_state_button)
-        steps_button_layout.addWidget(self.remove_step_button)
-        steps_button_layout.addWidget(self.edit_duration_button)
-        steps_button_layout.addWidget(self.edit_description_button)
-        steps_button_layout.addWidget(self.move_step_up_button)
-        steps_button_layout.addWidget(self.move_step_down_button)
-        steps_button_layout.addStretch(1)
-
-        steps_content_layout.addLayout(steps_button_layout)
-        steps_content_layout.addWidget(self.steps_tree, 1)
-
-        steps_groupbox_layout.addLayout(steps_content_layout)
-        self.total_duration_label = QLabel("Total Duration: 0.00 s")
-        steps_groupbox_layout.addWidget(self.total_duration_label)
-
-        # --- Test Step Preview Section ---
-        test_step_groupbox = QGroupBox("Test Step Preview")
-        test_step_main_layout = QVBoxLayout(test_step_groupbox)
-
-        test_controls_top_layout = QHBoxLayout() # For buttons
-        self.test_step_play_pause_button = QPushButton("Play")
-        self.test_step_play_pause_button.clicked.connect(self.on_play_pause_step_test)
-        test_controls_top_layout.addWidget(self.test_step_play_pause_button)
-
-        self.test_step_stop_button = QPushButton("Stop")
-        self.test_step_stop_button.clicked.connect(self.on_stop_step_test) # Connect to the base on_stop_step_test
-        test_controls_top_layout.addWidget(self.test_step_stop_button)
-
-        self.test_step_reset_button = QPushButton("Reset Tester") # New button
-        self.test_step_reset_button.clicked.connect(self.on_reset_step_test)
-        test_controls_top_layout.addWidget(self.test_step_reset_button)
-
-        test_controls_top_layout.addWidget(QLabel("Duration (s):"))
-        self.test_step_duration_spin = QDoubleSpinBox()
-        self.test_step_duration_spin.setDecimals(2)
-        self.test_step_duration_spin.setRange(0.0, 9999.0)
-        self.test_step_duration_spin.setValue(self.test_step_duration)
-        self.test_step_duration_spin.setMaximumWidth(80)
-        self.test_step_duration_spin.valueChanged.connect(self.on_test_duration_changed)
-        test_controls_top_layout.addWidget(self.test_step_duration_spin)
-        test_controls_top_layout.addStretch()
-        test_step_main_layout.addLayout(test_controls_top_layout)
-
-        self.test_step_loaded_label = QLabel("No step loaded for preview.") # New label
-        self.test_step_loaded_label.setWordWrap(True)
-        self.test_step_loaded_label.setAlignment(Qt.AlignCenter) 
-        test_step_main_layout.addWidget(self.test_step_loaded_label)
-
-        self.test_step_time_slider = QSlider(Qt.Horizontal)
-        self.test_step_time_slider.sliderMoved.connect(self.on_test_slider_moved)
-        self.test_step_time_slider.sliderReleased.connect(self.on_test_slider_released)
-        test_step_main_layout.addWidget(self.test_step_time_slider)
-
-        self.test_step_time_label = QLabel("00:00 / 00:00")
-        self.test_step_time_label.setAlignment(Qt.AlignCenter)
-        test_step_main_layout.addWidget(self.test_step_time_label)
-        steps_groupbox_layout.addWidget(test_step_groupbox)
-
-
-        # --- Right Pane (Splitter) ---
-        right_splitter = QSplitter(Qt.Horizontal)
-        main_splitter.addWidget(right_splitter)
-
-        # --- Voices Frame Widgets ---
-        voices_outer_widget = QWidget()
-        voices_outer_layout = QVBoxLayout(voices_outer_widget)
-        voices_outer_layout.setContentsMargins(0,0,0,0)
-        right_splitter.addWidget(voices_outer_widget)
-        self.voices_groupbox = QGroupBox("Voices for Selected Step")
-        # Use an HBox layout so buttons can be stacked on the left side
-        voices_groupbox_layout = QHBoxLayout(self.voices_groupbox)
-        voices_outer_layout.addWidget(self.voices_groupbox)
-        self.voice_model = VoiceModel([])
-        self.voices_tree = QTreeView()
-        self.voices_tree.setModel(self.voice_model)
-        self.voices_tree.setRootIsDecorated(False)
-        self.voices_tree.setModel(self.voice_model)
-        self.voices_tree.setRootIsDecorated(False)
-        self.voices_tree.setUniformRowHeights(False)
-        self.voices_tree.setColumnWidth(0, 140)
-        self.voices_tree.setColumnWidth(1, 100)
-        self.voices_tree.setColumnWidth(2, 80)
-        self.voices_tree.setColumnWidth(3, 80)
-        self.voices_tree.setColumnWidth(4, 80)
-        self.voices_tree.setColumnWidth(5, 80)
-        self.voices_tree.setColumnWidth(6, 150)
-        self.voices_tree.setColumnWidth(6, 150)
-        self.voices_tree.header().setStretchLastSection(True)
-        self.voices_tree.setItemDelegate(HTMLDelegate(self.voices_tree))
-        self.voices_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.voices_tree.setEditTriggers(
-            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        noise_path = (
+            os.path.basename(self.noise_file_entry.text().strip())
+            if hasattr(self, "noise_file_entry") and self.noise_file_entry.text().strip()
+            else "None"
         )
-        self.voices_tree.selectionModel().selectionChanged.connect(
-            lambda *_: self.on_voice_select()
+        self.studio_status_label.setText(
+            f"{sr_khz}  •  Parallel Rendering: {par_on}  •  "
+            f"Loudness Continuity: {cont_on}  •  Noise Preset: {noise_path}"
         )
-        self.voice_model.dataChanged.connect(lambda *_: self._push_history_state())
-        # Buttons stacked vertically on the left
-        voices_buttons_layout = QVBoxLayout()
-        self.add_voice_button = QPushButton("Add Voice")
-        self.edit_voice_button = QPushButton("Edit Voice")
-        self.group_edit_button = QPushButton("Group Edit")
-        self.group_swap_button = QPushButton("Group Swap Transitions")
-        self.duplicate_voice_button = QPushButton("Duplicate Voice")
-        self.remove_voice_button = QPushButton("Remove Voice(s)")
-        self.add_voice_button.clicked.connect(self.add_voice)
-        self.edit_voice_button.clicked.connect(self.edit_voice)
-        self.group_edit_button.clicked.connect(self.group_edit_voices)
-        self.group_swap_button.clicked.connect(self.group_swap_transition_parameters)
-        self.duplicate_voice_button.clicked.connect(self.duplicate_voice)
-        self.remove_voice_button.clicked.connect(self.remove_voice)
-        voices_buttons_layout.addWidget(self.add_voice_button)
-        voices_buttons_layout.addWidget(self.edit_voice_button)
-        voices_buttons_layout.addWidget(self.group_edit_button)
-        voices_buttons_layout.addWidget(self.group_swap_button)
-        voices_buttons_layout.addWidget(self.duplicate_voice_button)
-        voices_buttons_layout.addWidget(self.remove_voice_button)
-        self.copy_voices_button = QPushButton("Copy Voice(s)")
-        self.paste_voices_button = QPushButton("Paste Voice(s)")
-        self.copy_voices_button.clicked.connect(self.copy_selected_voices)
-        self.paste_voices_button.clicked.connect(self.paste_copied_voices)
-        voices_buttons_layout.addWidget(self.copy_voices_button)
-        voices_buttons_layout.addWidget(self.paste_voices_button)
-        self.save_voices_button = QPushButton("Save Voices")
-        self.load_voices_button = QPushButton("Load Voices")
-        self.save_voices_button.clicked.connect(self.save_selected_voices)
-        self.load_voices_button.clicked.connect(self.load_voices_from_file)
-        voices_buttons_layout.addWidget(self.save_voices_button)
-        voices_buttons_layout.addWidget(self.load_voices_button)
-        self.move_voice_up_button = QPushButton("Move Up")
-        self.move_voice_down_button = QPushButton("Move Down")
-        self.move_voice_up_button.clicked.connect(lambda: self.move_voice(-1))
-        self.move_voice_down_button.clicked.connect(lambda: self.move_voice(1))
-        voices_buttons_layout.addWidget(self.move_voice_up_button)
-        voices_buttons_layout.addWidget(self.move_voice_down_button)
-        voices_buttons_layout.addStretch(1)
-        voices_groupbox_layout.addLayout(voices_buttons_layout)
-        voices_groupbox_layout.addWidget(self.voices_tree, 1)
 
-        # --- Voice Details Frame Widgets ---
-        voice_details_outer_widget = QWidget()
-        voice_details_outer_layout = QVBoxLayout(voice_details_outer_widget)
-        voice_details_outer_layout.setContentsMargins(0,0,0,0)
-        right_splitter.addWidget(voice_details_outer_widget)
-        # Splitter to allow resizing between voice details and overlay clips
-        details_splitter = QSplitter(Qt.Vertical)
-        voice_details_outer_layout.addWidget(details_splitter)
-        self.voice_details_groupbox = QGroupBox("Selected Voice Details")
-        voice_details_groupbox_layout = QVBoxLayout(self.voice_details_groupbox)
-        details_splitter.addWidget(self.voice_details_groupbox)
-        self.voice_details_text = QTextEdit()
-        self.voice_details_text.setReadOnly(True)
-        self.voice_details_text.setFont(QFont("Consolas", 9))
-        self.voice_details_text.setLineWrapMode(QTextEdit.WidgetWidth)
-        voice_details_groupbox_layout.addWidget(self.voice_details_text)
+    def _on_timeline_step_selected(self, step_index: int):
+        if 0 <= step_index < self.step_model.rowCount():
+            sel_model = self.steps_tree.selectionModel()
+            sel_model.clearSelection()
+            idx = self.step_model.index(step_index, 0)
+            sel_model.select(idx, QItemSelectionModel.Select | QItemSelectionModel.Rows)
+            self.steps_tree.setCurrentIndex(idx)
+            self.steps_tree.scrollTo(idx, QAbstractItemView.PositionAtCenter)
 
-        # --- Overlay Clips Widgets ---
-        self.clips_groupbox = QGroupBox("Overlay Clips")
-        # Layout with buttons stacked vertically on the left
-        clips_groupbox_layout = QHBoxLayout(self.clips_groupbox)
-        details_splitter.addWidget(self.clips_groupbox)
-
-        self.clips_tree = QTreeWidget()
-        self.clips_tree.setColumnCount(9)
-        self.clips_tree.setHeaderLabels([
-            "File",
-            "Description",
-            "Start",
-            "Duration",
-            "Finish",
-            "Amp",
-            "Pan",
-            "FadeIn",
-            "FadeOut",
-        ])
-        self.clips_tree.setItemDelegate(HTMLDelegate(self.clips_tree))
-        self.clips_tree.setSelectionMode(QTreeWidget.ExtendedSelection)
-        self.clips_tree.itemSelectionChanged.connect(self.on_clip_select)
-        self.clips_tree.itemChanged.connect(self.on_clip_item_changed)
-        self.clips_tree.setEditTriggers(
-            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
-        )
-        clips_btn_layout = QVBoxLayout()
-        self.add_clip_button = QPushButton("Add Clip")
-        self.edit_clip_button = QPushButton("Edit Clip")
-        self.remove_clip_button = QPushButton("Remove Clip(s)")
-        self.add_clip_button.clicked.connect(self.add_clip)
-        self.edit_clip_button.clicked.connect(self.edit_clip)
-        self.remove_clip_button.clicked.connect(self.remove_clip)
-        self.play_clip_button = QPushButton("Start Clip")
-        self.play_clip_button.clicked.connect(self.on_start_stop_clip)
-        clips_btn_layout.addWidget(self.add_clip_button)
-        clips_btn_layout.addWidget(self.edit_clip_button)
-        clips_btn_layout.addWidget(self.remove_clip_button)
-        clips_btn_layout.addWidget(self.play_clip_button)
-        clips_btn_layout.addStretch(1)
-        clips_groupbox_layout.addLayout(clips_btn_layout)
-        clips_groupbox_layout.addWidget(self.clips_tree, 1)
-
-        main_splitter.setSizes([400, 700])
-        # Provide a reasonable default width split between voices and details
-        right_splitter.setSizes([500, 300])
-        # Give the control section a relatively small initial height so that the
-        # main editor gets more space by default. Users can resize it as needed.
-        vertical_splitter.setSizes([control_groupbox.sizeHint().height(), 1])
+    def reorder_step(self, source_row: int, target_row: int):
+        steps = self.track_data.get("steps", [])
+        if not (0 <= source_row < len(steps) and 0 <= target_row < len(steps)):
+            return
+        if source_row == target_row:
+            return
+        step = steps.pop(source_row)
+        steps.insert(target_row, step)
+        self.refresh_steps_tree()
+        self._on_timeline_step_selected(target_row)
+        self._push_history_state()
 
     # --- Button State Management ---
     def _update_step_actions_state(self):
@@ -1318,6 +1549,7 @@ class TrackEditorApp(QMainWindow):
             continuity_window_ms = DEFAULT_CONTINUITY_WINDOW_MS
         self.continuity_window_ms_spin.setValue(continuity_window_ms)
         self._update_continuity_controls_enabled()
+        self._update_studio_status_bar()
 
     def _recalculate_step_start_times(self):
         settings = self.track_data.get("global_settings", {})
@@ -1347,7 +1579,10 @@ class TrackEditorApp(QMainWindow):
         current_row = self.get_selected_step_index()
         selected_rows = self.get_selected_step_indices()
         self._recalculate_step_start_times()
-        self.step_model.refresh(self.track_data.get("steps", []))
+        steps = self.track_data.get("steps", [])
+        self.step_model.refresh(steps)
+        if hasattr(self, "steps_groupbox"):
+            self.steps_groupbox.setTitle(f"STEPS ({len(steps)})")
         sel_model = self.steps_tree.selectionModel()
         sel_model.clearSelection()
         for row in selected_rows:
@@ -1360,6 +1595,8 @@ class TrackEditorApp(QMainWindow):
             self.steps_tree.scrollTo(idx, QAbstractItemView.PositionAtCenter)
         self.on_step_select()
         self._update_total_duration_label()
+        if hasattr(self, "timeline_section"):
+            self.timeline_section.update_timeline(steps, self.get_selected_step_index())
         self._steps_tree_updating = False
 
     def refresh_voices_tree(self):
@@ -1370,16 +1607,19 @@ class TrackEditorApp(QMainWindow):
         selected_step_idx = self.get_selected_step_index()
         if selected_step_idx is None or len(self.get_selected_step_indices()) != 1:
             self.voice_model.refresh([])
-            self.voices_groupbox.setTitle("Voices for Selected Step")
+            self.voices_groupbox.setTitle("VOICES")
             self._update_voice_actions_state()
             self._voices_tree_updating = False
             return
-        self.voices_groupbox.setTitle(f"Voices for Step {selected_step_idx + 1}")
         try:
             step_data = self.track_data["steps"][selected_step_idx]
             voices = step_data.get("voices", [])
+            step_desc = str(step_data.get("description", "") or "").strip()
         except (IndexError, KeyError):
             voices = []
+            step_desc = ""
+        title_suffix = f": {step_desc}" if step_desc else ""
+        self.voices_groupbox.setTitle(f"VOICES (Step {selected_step_idx + 1}{title_suffix})")
         self.voice_model.refresh(voices)
         sel_model = self.voices_tree.selectionModel()
         sel_model.clearSelection()
@@ -1392,6 +1632,10 @@ class TrackEditorApp(QMainWindow):
             self.voices_tree.setCurrentIndex(idx)
             self.voices_tree.scrollTo(idx, QAbstractItemView.PositionAtCenter)
         self.on_voice_select()
+        if hasattr(self, "timeline_section"):
+            self.timeline_section.update_timeline(
+                self.track_data.get("steps", []), selected_step_idx
+            )
         self._voices_tree_updating = False
 
     def refresh_clips_tree(self):
@@ -1407,6 +1651,8 @@ class TrackEditorApp(QMainWindow):
                 selected.add(data)
         self.clips_tree.clear()
         clips = self.track_data.get("clips", [])
+        if hasattr(self, "clips_groupbox"):
+            self.clips_groupbox.setTitle(f"OVERLAY CLIPS ({len(clips)})")
         for i, clip in enumerate(clips):
             item = QTreeWidgetItem(self.clips_tree)
             item.setText(0, os.path.basename(clip.get("file_path", "")))
@@ -1453,14 +1699,14 @@ class TrackEditorApp(QMainWindow):
             # Build HTML content
             html = f"""
             <style>
-                h3 {{ margin-bottom: 5px; color: #81A1C1; }}
-                h4 {{ margin-bottom: 5px; margin-top: 10px; color: #88C0D0; }}
+                h3 {{ margin-bottom: 5px; color: #2DD4BF; }}
+                h4 {{ margin-bottom: 5px; margin-top: 10px; color: #5EEAD4; }}
                 p {{ margin: 2px 0; }}
                 table {{ border-collapse: collapse; width: 100%; }}
                 td {{ padding: 2px 5px; }}
-                .key {{ font-weight: bold; color: #D8DEE9; }}
-                .val {{ color: #ECEFF4; }}
-                .default {{ color: #4C566A; font-style: italic; }}
+                .key {{ font-weight: bold; color: #9DA7B3; }}
+                .val {{ color: #E6EDF3; font-family: 'JetBrains Mono', 'Consolas', monospace; }}
+                .default {{ color: #6E7681; font-style: italic; }}
             </style>
             <h3>Function: {func_name}</h3>
             <p><b>Transition:</b> {'Yes' if voice_data.get('is_transition', False) else 'No'}</p>
@@ -1672,6 +1918,7 @@ class TrackEditorApp(QMainWindow):
             continuity_window_ms = DEFAULT_CONTINUITY_WINDOW_MS
         self.continuity_window_ms_spin.setValue(continuity_window_ms)
         self._update_continuity_controls_enabled()
+        self._update_studio_status_bar()
 
     def _recalculate_step_start_times(self):
         settings = self.track_data.get("global_settings", {})
@@ -1701,7 +1948,10 @@ class TrackEditorApp(QMainWindow):
         current_row = self.get_selected_step_index()
         selected_rows = self.get_selected_step_indices()
         self._recalculate_step_start_times()
-        self.step_model.refresh(self.track_data.get("steps", []))
+        steps = self.track_data.get("steps", [])
+        self.step_model.refresh(steps)
+        if hasattr(self, "steps_groupbox"):
+            self.steps_groupbox.setTitle(f"STEPS ({len(steps)})")
         sel_model = self.steps_tree.selectionModel()
         sel_model.clearSelection()
         for row in selected_rows:
@@ -1714,6 +1964,8 @@ class TrackEditorApp(QMainWindow):
             self.steps_tree.scrollTo(idx, QAbstractItemView.PositionAtCenter)
         self.on_step_select()
         self._update_total_duration_label()
+        if hasattr(self, "timeline_section"):
+            self.timeline_section.update_timeline(steps, self.get_selected_step_index())
         self._steps_tree_updating = False
 
     def refresh_voices_tree(self):
@@ -1724,16 +1976,19 @@ class TrackEditorApp(QMainWindow):
         selected_step_idx = self.get_selected_step_index()
         if selected_step_idx is None or len(self.get_selected_step_indices()) != 1:
             self.voice_model.refresh([])
-            self.voices_groupbox.setTitle("Voices for Selected Step")
+            self.voices_groupbox.setTitle("VOICES")
             self._update_voice_actions_state()
             self._voices_tree_updating = False
             return
-        self.voices_groupbox.setTitle(f"Voices for Step {selected_step_idx + 1}")
         try:
             step_data = self.track_data["steps"][selected_step_idx]
             voices = step_data.get("voices", [])
+            step_desc = str(step_data.get("description", "") or "").strip()
         except (IndexError, KeyError):
             voices = []
+            step_desc = ""
+        title_suffix = f": {step_desc}" if step_desc else ""
+        self.voices_groupbox.setTitle(f"VOICES (Step {selected_step_idx + 1}{title_suffix})")
         self.voice_model.refresh(voices)
         sel_model = self.voices_tree.selectionModel()
         sel_model.clearSelection()
@@ -1746,6 +2001,10 @@ class TrackEditorApp(QMainWindow):
             self.voices_tree.setCurrentIndex(idx)
             self.voices_tree.scrollTo(idx, QAbstractItemView.PositionAtCenter)
         self.on_voice_select()
+        if hasattr(self, "timeline_section"):
+            self.timeline_section.update_timeline(
+                self.track_data.get("steps", []), selected_step_idx
+            )
         self._voices_tree_updating = False
 
     def refresh_clips_tree(self):
@@ -1761,6 +2020,8 @@ class TrackEditorApp(QMainWindow):
                 selected.add(data)
         self.clips_tree.clear()
         clips = self.track_data.get("clips", [])
+        if hasattr(self, "clips_groupbox"):
+            self.clips_groupbox.setTitle(f"OVERLAY CLIPS ({len(clips)})")
         for i, clip in enumerate(clips):
             item = QTreeWidgetItem(self.clips_tree)
             item.setData(0, Qt.DisplayRole, f"<b>{os.path.basename(clip.get('file_path', ''))}</b>")
@@ -1825,14 +2086,14 @@ class TrackEditorApp(QMainWindow):
             # Build HTML content
             html = f"""
             <style>
-                h3 {{ margin-bottom: 5px; color: #81A1C1; }}
-                h4 {{ margin-bottom: 5px; margin-top: 10px; color: #88C0D0; }}
+                h3 {{ margin-bottom: 5px; color: #2DD4BF; }}
+                h4 {{ margin-bottom: 5px; margin-top: 10px; color: #5EEAD4; }}
                 p {{ margin: 2px 0; }}
                 table {{ border-collapse: collapse; width: 100%; }}
                 td {{ padding: 2px 5px; }}
-                .key {{ font-weight: bold; color: #D8DEE9; }}
-                .val {{ color: #ECEFF4; }}
-                .default {{ color: #4C566A; font-style: italic; }}
+                .key {{ font-weight: bold; color: #9DA7B3; }}
+                .val {{ color: #E6EDF3; font-family: 'JetBrains Mono', 'Consolas', monospace; }}
+                .default {{ color: #6E7681; font-style: italic; }}
             </style>
             <h3>Function: {func_name}</h3>
             <p><b>Transition:</b> {'Yes' if voice_data.get('is_transition', False) else 'No'}</p>
@@ -1935,6 +2196,8 @@ class TrackEditorApp(QMainWindow):
             self._update_voice_actions_state() # Update voice buttons if step selection changes to non-single
 
         self._update_step_actions_state() # Update all step and test preview button states
+        if hasattr(self, "timeline_section"):
+            self.timeline_section.set_selected_step(current_selected_idx)
 
     @pyqtSlot()
     def on_voice_select(self):

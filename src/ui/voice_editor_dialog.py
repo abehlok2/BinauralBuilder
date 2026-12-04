@@ -20,6 +20,7 @@ from PyQt5.QtWidgets import (
     QFileDialog,
     QSpinBox,
     QDoubleSpinBox,
+    QFrame,
 )
 from PyQt5.QtCore import Qt, pyqtSlot, QTimer
 from PyQt5.QtGui import QIntValidator, QDoubleValidator, QFont
@@ -50,6 +51,7 @@ SAM_WORKBENCH_FUNCTIONS = (
 )
 from .spatial_trajectory_dialog import SpatialTrajectoryDialog
 from .custom_path_creator_dialog import CustomPathCreatorDialog
+from .collapsible_box import CollapsibleBox
 
 # Constants from your original dialog structure for envelopes
 ENVELOPE_TYPE_NONE = "None"
@@ -802,12 +804,18 @@ class VoiceEditorDialog(QDialog): # Standard class name
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(12, 12, 12, 12)
+        main_layout.setSpacing(10)
 
-        # Top: Synth Function and Transition Check
-        top_frame = QWidget()
+        # Top Header Bar: Synth Function and Transition Check
+        top_frame = QFrame()
+        top_frame.setObjectName("transportBar")
         top_layout = QHBoxLayout(top_frame)
-        top_layout.setContentsMargins(0,0,0,0)
-        top_layout.addWidget(QLabel("Synth Function:"))
+        top_layout.setContentsMargins(10, 8, 10, 8)
+        top_layout.setSpacing(10)
+        func_label = QLabel("Synth Function:")
+        func_label.setObjectName("sectionTitle")
+        top_layout.addWidget(func_label)
         self.synth_func_combo = QComboBox()
         try:
             # Populate from sound_creator.SYNTH_FUNCTIONS but hide functions
@@ -828,63 +836,64 @@ class VoiceEditorDialog(QDialog): # Standard class name
         if current_func_name and self.synth_func_combo.findText(current_func_name) != -1:
             self.synth_func_combo.setCurrentText(current_func_name)
         elif self.synth_func_combo.count() > 0:
-             self.synth_func_combo.setCurrentIndex(0) # Select first if current not found or invalid
+            self.synth_func_combo.setCurrentIndex(0)
 
         self.synth_func_combo.currentIndexChanged.connect(self.on_synth_function_change)
-        top_layout.addWidget(self.synth_func_combo, 1) # Give combo box more stretch
+        top_layout.addWidget(self.synth_func_combo, 1)
 
         self.transition_check = QCheckBox("Is Transition?")
         self.transition_check.setChecked(self.current_voice_data.get("is_transition", False))
         self.transition_check.stateChanged.connect(self.on_transition_toggle)
         top_layout.addWidget(self.transition_check)
+
+        self.swap_params_button = QPushButton("⇆ Swap Start/End")
+        self.swap_params_button.setToolTip("Swap start and end transition parameters")
+        self.swap_params_button.clicked.connect(self.swap_transition_parameters)
+        top_layout.addWidget(self.swap_params_button)
         main_layout.addWidget(top_frame)
 
-        # Main Horizontal Splitter
+        # Main Horizontal Splitter (Left: Collapsible Params, Right: Reference Voice)
         h_splitter = QSplitter(Qt.Horizontal)
-        main_layout.addWidget(h_splitter, 1) # Allow splitter to take up most space
+        main_layout.addWidget(h_splitter, 1)
 
-        # Left side: Synth Parameters
-        self.params_groupbox = QGroupBox("Synth Parameters") # Removed "(Editing)" for cleaner UI
+        # Left side: Synth Parameters in collapsible sections
+        self.params_groupbox = QGroupBox("Synth Parameters")
         params_groupbox_layout = QVBoxLayout(self.params_groupbox)
+        params_groupbox_layout.setContentsMargins(8, 10, 8, 8)
+        params_groupbox_layout.setSpacing(6)
         self.params_scroll_area = QScrollArea()
         self.params_scroll_area.setWidgetResizable(True)
         self.params_scroll_content = QWidget()
-        self.params_scroll_layout = QGridLayout(self.params_scroll_content)
+        self.params_scroll_layout = QVBoxLayout(self.params_scroll_content)
+        self.params_scroll_layout.setContentsMargins(2, 2, 6, 2)
+        self.params_scroll_layout.setSpacing(8)
         self.params_scroll_layout.setAlignment(Qt.AlignTop)
-        # Columns: 0=Label, 1=StartVal, 2=Unit/Swap, 3=EndLabel, 4=EndVal, 5=EndUnit
-        self.params_scroll_layout.setColumnStretch(1, 2) 
-        self.params_scroll_layout.setColumnStretch(4, 2)
         self.params_scroll_area.setWidget(self.params_scroll_content)
         params_groupbox_layout.addWidget(self.params_scroll_area)
-
-        self.swap_params_button = QPushButton("Swap Transition Parameters")
-        self.swap_params_button.clicked.connect(self.swap_transition_parameters)
-        swap_btn_layout = QHBoxLayout()
-        swap_btn_layout.addStretch(1)
-        swap_btn_layout.addWidget(self.swap_params_button)
-        params_groupbox_layout.addLayout(swap_btn_layout)
         h_splitter.addWidget(self.params_groupbox)
 
         # Right side: Reference Voice Viewer
-        reference_groupbox = QGroupBox("Reference Voice Details")
+        reference_groupbox = QGroupBox("Reference Voice")
         reference_layout = QVBoxLayout(reference_groupbox)
-        
-        # Use a grid for the reference selection for better alignment
+        reference_layout.setContentsMargins(8, 10, 8, 8)
+        reference_layout.setSpacing(8)
+
         ref_select_grid = QGridLayout()
+        ref_select_grid.setSpacing(6)
         ref_select_grid.addWidget(QLabel("Step:"), 0, 0)
         self.reference_step_combo = QComboBox()
         self.reference_step_combo.setMinimumWidth(80)
         self.reference_step_combo.currentIndexChanged.connect(self._update_reference_voice_combo)
         ref_select_grid.addWidget(self.reference_step_combo, 0, 1)
-        
+
         ref_select_grid.addWidget(QLabel("Voice:"), 0, 2)
         self.reference_voice_combo = QComboBox()
         self.reference_voice_combo.setMinimumWidth(120)
         self.reference_voice_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.reference_voice_combo.currentIndexChanged.connect(self._update_reference_display)
         ref_select_grid.addWidget(self.reference_voice_combo, 0, 3)
-        
-        ref_select_grid.setColumnStretch(3, 1) # Voice combo stretches
+
+        ref_select_grid.setColumnStretch(3, 1)
         reference_layout.addLayout(ref_select_grid)
 
         self.reference_details_text = QTextEdit()
@@ -898,49 +907,56 @@ class VoiceEditorDialog(QDialog): # Standard class name
         reference_layout.addWidget(self.set_ref_end_button)
 
         h_splitter.addWidget(reference_groupbox)
-        h_splitter.setSizes([int(self.DEFAULT_WIDTH * 0.6), int(self.DEFAULT_WIDTH * 0.4)]) # Adjust initial split
+        h_splitter.setSizes([int(self.DEFAULT_WIDTH * 0.62), int(self.DEFAULT_WIDTH * 0.38)])
 
-        # Bottom: Envelope Settings
+        # Bottom: Volume Envelope Settings
         self.env_groupbox = QGroupBox("Volume Envelope")
         env_layout = QVBoxLayout(self.env_groupbox)
+        env_layout.setContentsMargins(8, 10, 8, 8)
+        env_layout.setSpacing(6)
         env_type_layout = QHBoxLayout()
         env_type_layout.addWidget(QLabel("Type:"))
         self.env_type_combo = QComboBox()
-        self.env_type_combo.addItems(SUPPORTED_ENVELOPE_TYPES) # Uses dialog's constants
+        self.env_type_combo.addItems(SUPPORTED_ENVELOPE_TYPES)
         self.env_type_combo.currentIndexChanged.connect(self._on_envelope_type_change)
         env_type_layout.addWidget(self.env_type_combo)
         env_type_layout.addStretch(1)
         env_layout.addLayout(env_type_layout)
-        self.env_params_widget = QWidget() # This widget will hold the dynamic envelope parameters
+        self.env_params_widget = QWidget()
         self.env_params_layout = QGridLayout(self.env_params_widget)
-        self.env_params_layout.setContentsMargins(10, 5, 5, 5)
+        self.env_params_layout.setContentsMargins(8, 4, 4, 4)
         self.env_params_layout.setAlignment(Qt.AlignTop)
         env_layout.addWidget(self.env_params_widget)
-        env_layout.addStretch(1) # Push envelope params to the top
         main_layout.addWidget(self.env_groupbox)
 
-        # Dialog Buttons (Save, Cancel, Presets)
-        button_frame = QWidget()
+        # Footer Action Bar (Workbench, Presets on left; Cancel, Save Voice on right)
+        button_frame = QFrame()
+        button_frame.setObjectName("transportBar")
         button_layout = QHBoxLayout(button_frame)
-        button_layout.addStretch(1) # Push buttons to the right
-        self.cancel_button = QPushButton("Cancel")
-        self.save_button = QPushButton("Save Voice")
-        self.save_button.setStyleSheet("QPushButton { background-color: #0078D7; color: white; padding: 6px; font-weight: bold; border-radius: 3px; } QPushButton:hover { background-color: #005A9E; } QPushButton:pressed { background-color: #003C6A; }")
-        self.load_preset_button = QPushButton("Load Preset")
-        self.save_preset_button = QPushButton("Save Preset")
+        button_layout.setContentsMargins(10, 8, 10, 8)
+        button_layout.setSpacing(8)
+
         self.workbench_button = QPushButton("Open SAM/HRTF Workbench…")
         self.workbench_button.setToolTip(
             "Edit this SAM voice with dedicated controls, preview, and analysis views."
         )
-        self.cancel_button.clicked.connect(self.reject) # QDialog's built-in reject
+        self.load_preset_button = QPushButton("Load Preset")
+        self.save_preset_button = QPushButton("Save Preset")
+        self.cancel_button = QPushButton("Cancel")
+        self.save_button = QPushButton("Save Voice")
+        self.save_button.setObjectName("primaryAction")
+        self.save_button.setDefault(True)
+
+        self.cancel_button.clicked.connect(self.reject)
         self.save_button.clicked.connect(self.save_voice)
         self.load_preset_button.clicked.connect(self.load_preset)
         self.save_preset_button.clicked.connect(self.save_preset)
         self.workbench_button.clicked.connect(self.open_sam_workbench)
-        self.save_button.setDefault(True)
+
         button_layout.addWidget(self.workbench_button)
         button_layout.addWidget(self.load_preset_button)
         button_layout.addWidget(self.save_preset_button)
+        button_layout.addStretch(1)
         button_layout.addWidget(self.cancel_button)
         button_layout.addWidget(self.save_button)
         main_layout.addWidget(button_frame)
@@ -957,6 +973,29 @@ class VoiceEditorDialog(QDialog): # Standard class name
                     sub_layout = item.layout()
                     if sub_layout is not None:
                         self._clear_layout(sub_layout) # Recurse
+
+    @staticmethod
+    def _classify_param_section(param_name: str) -> str:
+        low = (param_name or "").lower()
+        if "flange" in low:
+            return "flanger"
+        if low.startswith("spatial"):
+            return "spatial"
+        if any(
+            tok in low
+            for tok in ("amposc", "freqosc", "phaseosc", "lfo", "mod", "sweep", "notch")
+        ):
+            return "modulations"
+        if (
+            "amp" in low
+            or "lefthigh" in low
+            or "pan" in low
+            or "stereo" in low
+            or "gain" in low
+            or "width" in low
+        ):
+            return "amplitude"
+        return "basic"
 
     def populate_parameters(self):
         self._clear_layout(self.params_scroll_layout)
@@ -994,7 +1033,13 @@ class VoiceEditorDialog(QDialog): # Standard class name
             )
 
         if not default_params_ordered and func_name != "Error":
-            self.params_scroll_layout.addWidget(QLabel(f"Warning: Could not determine parameters for '{func_name}'.\nEnsure it's defined in _get_default_params.", self), 0, 0, 1, 6)
+            self.params_scroll_layout.addWidget(
+                QLabel(
+                    f"Warning: Could not determine parameters for '{func_name}'.\n"
+                    "Ensure it's defined in _get_default_params.",
+                    self,
+                )
+            )
             return
 
         params_to_display = OrderedDict()
@@ -1027,7 +1072,45 @@ class VoiceEditorDialog(QDialog): # Standard class name
                     if ('start' + base_name) in default_params_ordered and base_name not in transition_pairs:
                         pass
 
-        current_row = 0
+        # Create collapsible category sections on demand in a consistent order
+        section_specs = [
+            ("basic", "Basic (Base, Beat)", True),
+            ("amplitude", "Amplitude & Stereo (ampL, ampR, leftHigh)", True),
+            ("modulations", "Modulations (ampOsc, freqOsc)", True),
+            ("flanger", "Flanger", False),
+            ("spatial", "Spatialization", False),
+        ]
+        section_grids: dict[str, tuple[CollapsibleBox, QGridLayout, list[int]]] = {}
+
+        def _get_section_grid(section_key: str) -> tuple[QGridLayout, int]:
+            if section_key not in section_grids:
+                title, default_expanded = next(
+                    ((t, exp) for k, t, exp in section_specs if k == section_key),
+                    ("Parameters", True),
+                )
+                box = CollapsibleBox(title, self.params_scroll_content, expanded=default_expanded)
+                grid = QGridLayout()
+                grid.setContentsMargins(8, 6, 8, 6)
+                grid.setHorizontalSpacing(8)
+                grid.setVerticalSpacing(6)
+                grid.setColumnStretch(1, 2)
+                grid.setColumnStretch(4, 2)
+                box.setContentLayout(grid)
+                section_grids[section_key] = (box, grid, [0])
+            _, grid, row_counter = section_grids[section_key]
+            row = row_counter[0]
+            row_counter[0] += 1
+            return grid, row
+
+        flange_row_widgets: list[QWidget] = []
+        spatial_row_widgets: list[QWidget] = []
+
+        def _track_conditional_widgets(param_name: str, widgets: list[QWidget]) -> None:
+            low = param_name.lower()
+            if "flange" in low and param_name != "flangeEnable":
+                flange_row_widgets.extend(widgets)
+            elif low.startswith("spatial") and param_name != "spatialEnable":
+                spatial_row_widgets.extend(widgets)
 
         for name in default_params_ordered.keys():
             if name in processed_names or name in processed_end_params:
@@ -1035,30 +1118,33 @@ class VoiceEditorDialog(QDialog): # Standard class name
 
             default_value = default_params_ordered[name]
             current_value = params_to_display.get(name, default_value)
+            section_key = self._classify_param_section(name)
 
             # --- Special Editors (Full Width) ---
 
             if name == 'spatialTrajectory':
+                grid, current_row = _get_section_grid(section_key)
                 param_label = QLabel('spatialTrajectory:')
-                self.params_scroll_layout.addWidget(param_label, current_row, 0)
-                
+                grid.addWidget(param_label, current_row, 0)
+
                 summary_label = QLabel(
                     f"{len(current_value) if isinstance(current_value, list) else 0} segments"
                 )
                 edit_btn = QPushButton('Edit...')
-                
+
                 container = QWidget()
                 cont_layout = QHBoxLayout(container)
-                cont_layout.setContentsMargins(0,0,0,0)
+                cont_layout.setContentsMargins(0, 0, 0, 0)
                 cont_layout.addWidget(summary_label)
                 cont_layout.addWidget(edit_btn)
                 cont_layout.addStretch(1)
-                
-                self.params_scroll_layout.addWidget(container, current_row, 1, 1, 5) # Span rest of columns
+
+                grid.addWidget(container, current_row, 1, 1, 5)
+                _track_conditional_widgets(name, [param_label, container])
 
                 value_list = current_value if isinstance(current_value, list) else []
                 self.param_widgets[name] = {'widget': summary_label, 'type': 'json', 'value': value_list}
-                
+
                 def _edit_traj():
                     dlg = SpatialTrajectoryDialog(self, self.param_widgets[name]['value'])
                     if dlg.exec_() == QDialog.Accepted:
@@ -1067,14 +1153,14 @@ class VoiceEditorDialog(QDialog): # Standard class name
                             f"{len(self.param_widgets[name]['value'])} segments"
                         )
                 edit_btn.clicked.connect(_edit_traj)
-                
+
                 processed_names.add(name)
-                current_row += 1
                 continue
 
             if name == 'customPathProfile':
+                grid, current_row = _get_section_grid(section_key)
                 param_label = QLabel('customPathProfile:')
-                self.params_scroll_layout.addWidget(param_label, current_row, 0)
+                grid.addWidget(param_label, current_row, 0)
 
                 current_profile = current_value if isinstance(current_value, dict) else {}
                 summary_label = QLabel(
@@ -1089,7 +1175,8 @@ class VoiceEditorDialog(QDialog): # Standard class name
                 cont_layout.addWidget(edit_btn)
                 cont_layout.addStretch(1)
 
-                self.params_scroll_layout.addWidget(container, current_row, 1, 1, 5)
+                grid.addWidget(container, current_row, 1, 1, 5)
+                _track_conditional_widgets(name, [param_label, container])
 
                 self.param_widgets[name] = {'widget': summary_label, 'type': 'json', 'value': current_profile}
 
@@ -1127,48 +1214,49 @@ class VoiceEditorDialog(QDialog): # Standard class name
                 edit_btn.clicked.connect(_edit_custom_path)
 
                 processed_names.add(name)
-                current_row += 1
                 continue
 
             if name == 'sweeps':
+                grid, current_row = _get_section_grid(section_key)
                 label = QLabel('sweeps:')
                 label.setStyleSheet('font-weight: bold;')
-                self.params_scroll_layout.addWidget(label, current_row, 0)
-                
+                grid.addWidget(label, current_row, 0)
+
                 editor = NoiseSweepEditor(self, is_transition=is_transition, max_rows=4)
                 editor.set_transition_mode(is_transition)
                 editor.set_values(current_value)
-                
-                self.params_scroll_layout.addWidget(editor, current_row, 1, 1, 5) # Span rest
-                
+
+                grid.addWidget(editor, current_row, 1, 1, 5)
+                _track_conditional_widgets(name, [label, editor])
+
                 self.param_widgets[name] = {'widget': editor, 'type': 'sweep_list'}
                 tooltip = self._get_param_tooltip(func_name, name)
                 if tooltip:
                     label.setToolTip(tooltip)
                     editor.setToolTip(tooltip)
-                
+
                 processed_names.add(name)
-                current_row += 1
                 continue
 
             if name == 'static_notches':
+                grid, current_row = _get_section_grid(section_key)
                 label = QLabel('static_notches:')
                 label.setStyleSheet('font-weight: bold;')
-                self.params_scroll_layout.addWidget(label, current_row, 0)
-                
+                grid.addWidget(label, current_row, 0)
+
                 editor = StaticNotchEditor(self)
                 editor.set_values(current_value)
-                
-                self.params_scroll_layout.addWidget(editor, current_row, 1, 1, 5) # Span rest
-                
+
+                grid.addWidget(editor, current_row, 1, 1, 5)
+                _track_conditional_widgets(name, [label, editor])
+
                 self.param_widgets[name] = {'widget': editor, 'type': 'static_notch_list'}
                 tooltip = self._get_param_tooltip(func_name, name)
                 if tooltip:
                     label.setToolTip(tooltip)
                     editor.setToolTip(tooltip)
-                
+
                 processed_names.add(name)
-                current_row += 1
                 continue
 
             # --- Standard Parameters ---
@@ -1189,6 +1277,7 @@ class VoiceEditorDialog(QDialog): # Standard class name
                 base_name_for_pair = base_after
                 end_name = transition_pairs[base_name_for_pair]['end']
                 if end_name in default_params_ordered:
+                    grid, current_row = _get_section_grid(section_key)
                     end_default_value = default_params_ordered.get(end_name, default_value)
                     end_current_value = params_to_display.get(end_name, end_default_value)
                     display_start = display_current
@@ -1205,7 +1294,7 @@ class VoiceEditorDialog(QDialog): # Standard class name
                     param_type_hint = 'any'
                     range_hint = self._get_param_range_hint(base_name_for_pair)
                     value_for_hint = default_value if default_value is not None else current_value
-                    
+
                     if isinstance(value_for_hint, bool): param_type_hint = 'bool'
                     elif isinstance(value_for_hint, int): param_type_hint = 'bool' if value_for_hint in (0, 1) else 'int'
                     elif isinstance(value_for_hint, float): param_type_hint = 'float'
@@ -1224,46 +1313,33 @@ class VoiceEditorDialog(QDialog): # Standard class name
 
                     hint_text = f"({param_storage_type}{', ' + range_hint if range_hint else ''})"
 
-                    # Row Layout:
-                    # Col 0: Label
                     base_label = QLabel(f"{base_name_for_pair}:")
-                    self.params_scroll_layout.addWidget(base_label, current_row, 0, Qt.AlignLeft)
+                    grid.addWidget(base_label, current_row, 0, Qt.AlignLeft)
 
-                    # Col 1: Start Widget
                     start_widget = self._create_param_widget(
                         base_name_for_pair, display_start, param_type_hint, current_validator, self.ENTRY_WIDTH
                     )
-                    self.params_scroll_layout.addWidget(start_widget, current_row, 1)
+                    grid.addWidget(start_widget, current_row, 1)
                     self.param_widgets[name] = {'widget': start_widget, 'type': param_storage_type}
 
-                    # Col 2: Start Label ("Start") or Hint
-                    # Actually, for transition pairs, we might want "Start" label? 
-                    # The original had "Start:" label. But in a grid, maybe we can omit it if column headers existed?
-                    # But we don't have headers. Let's put "Start" in tooltip or just rely on position.
-                    # Or we can put "Start" in Col 1 placeholder? No.
-                    # Let's put a small label in Col 1 if we want, but we are using grid.
-                    # Let's use the hint text in Col 2.
-                    # Wait, the original had "Start:" label.
-                    # Let's add "Start" label to the widget or layout?
-                    # Maybe just put the widget. The user knows left is start, right is end.
-                    
-                    # Col 2: Hint
-                    self.params_scroll_layout.addWidget(QLabel(hint_text), current_row, 2)
+                    hint_lbl = QLabel(hint_text)
+                    hint_lbl.setObjectName("mutedLabel")
+                    grid.addWidget(hint_lbl, current_row, 2)
 
-                    # Col 3: End Label (arrow or "End")
-                    self.params_scroll_layout.addWidget(QLabel("-> End:"), current_row, 3, Qt.AlignRight)
+                    arrow_lbl = QLabel("→ End:")
+                    arrow_lbl.setObjectName("mutedLabel")
+                    grid.addWidget(arrow_lbl, current_row, 3, Qt.AlignRight)
 
-                    # Col 4: End Widget
                     end_widget = self._create_param_widget(
                         base_name_for_pair, display_end, param_type_hint, current_validator, self.ENTRY_WIDTH
                     )
-                    self.params_scroll_layout.addWidget(end_widget, current_row, 4)
+                    grid.addWidget(end_widget, current_row, 4)
                     self.param_widgets[end_name] = {'widget': end_widget, 'type': param_storage_type}
 
-                    # Col 5: Hint (End) - usually same as start, maybe empty
-                    # self.params_scroll_layout.addWidget(QLabel(hint_text), current_row, 5)
+                    _track_conditional_widgets(
+                        name, [base_label, start_widget, hint_lbl, arrow_lbl, end_widget]
+                    )
 
-                    # Tooltips
                     tooltip_base = self._get_param_tooltip(func_name, base_name_for_pair)
                     if tooltip_base:
                         base_label.setToolTip(tooltip_base)
@@ -1272,7 +1348,6 @@ class VoiceEditorDialog(QDialog): # Standard class name
 
                     processed_names.add(name)
                     processed_names.add(end_name)
-                    current_row += 1
                     continue
 
             # 2. Left/Right Pair
@@ -1282,13 +1357,14 @@ class VoiceEditorDialog(QDialog): # Standard class name
                 left_name = prefix + base_lr + left_suffix
                 right_name = prefix + base_lr + right_suffix
                 if left_name in default_params_ordered and right_name in default_params_ordered and left_name not in processed_names and right_name not in processed_names:
+                    grid, current_row = _get_section_grid(section_key)
                     left_def = default_params_ordered[left_name]
                     right_def = default_params_ordered[right_name]
                     left_cur = params_to_display.get(left_name, left_def)
                     right_cur = params_to_display.get(right_name, right_def)
                     disp_left = left_cur
                     disp_right = right_cur
-                    
+
                     if (isinstance(left_cur, (int, float)) and getattr(self.app, "prefs", None) and getattr(self.app.prefs, "amplitude_display_mode", "absolute") == "dB" and is_amp_key(left_name)):
                         disp_left = amplitude_to_db(float(left_cur))
                     if (isinstance(right_cur, (int, float)) and getattr(self.app, "prefs", None) and getattr(self.app.prefs, "amplitude_display_mode", "absolute") == "dB" and is_amp_key(right_name)):
@@ -1301,66 +1377,65 @@ class VoiceEditorDialog(QDialog): # Standard class name
                     elif isinstance(value_for_hint, float): param_type_hint = 'float'
                     elif isinstance(value_for_hint, str): param_type_hint = 'bool' if value_for_hint.lower() in ('true', 'false') else 'str'
 
-                    param_storage_type = param_type_hint if param_type_hint in ['int','float','bool','str'] else 'str'
+                    param_storage_type = param_type_hint if param_type_hint in ['int', 'float', 'bool', 'str'] else 'str'
                     range_hint = self._get_param_range_hint(base_lr)
                     hint_text = f"({param_storage_type}{', ' + range_hint if range_hint else ''})"
 
-                    # Row 1: Left Parameter
-                    # Col 0: Label
                     base_label = QLabel(f"{left_name}:")
-                    self.params_scroll_layout.addWidget(base_label, current_row, 0, Qt.AlignLeft)
+                    grid.addWidget(base_label, current_row, 0, Qt.AlignLeft)
 
-                    # Col 1: Widget
                     current_validator = None
                     if param_type_hint == 'int': current_validator = QIntValidator(-999999, 999999, self)
-                    elif param_type_hint == 'float': 
+                    elif param_type_hint == 'float':
                         current_validator = QDoubleValidator(-999999.0, 999999.0, 6, self)
                         current_validator.setNotation(QDoubleValidator.StandardNotation)
 
                     left_widget = self._create_param_widget(
                         left_name, disp_left, param_type_hint, current_validator, self.ENTRY_WIDTH
                     )
-                    self.params_scroll_layout.addWidget(left_widget, current_row, 1)
+                    grid.addWidget(left_widget, current_row, 1)
                     self.param_widgets[left_name] = {'widget': left_widget, 'type': param_storage_type}
 
-                    # Col 2: Swap Button (only on first row of pair)
-                    swap_btn = QPushButton("Swap R/L")
+                    # Compact inline ⇆ (Swap R/L) toggle button
+                    swap_btn = QPushButton("⇆")
+                    swap_btn.setObjectName("toolAction")
+                    swap_btn.setToolTip(f"Swap {left_name} / {right_name}")
+                    swap_btn.setFixedWidth(30)
                     swap_btn.clicked.connect(lambda _, ln=left_name, rn=right_name: self._swap_lr([ln, rn]))
-                    self.params_scroll_layout.addWidget(swap_btn, current_row, 2)
-                    
+                    grid.addWidget(swap_btn, current_row, 2)
+
+                    r_label = QLabel(f"{right_name}:")
+                    grid.addWidget(r_label, current_row, 3, Qt.AlignRight)
+
+                    right_widget = self._create_param_widget(
+                        right_name, disp_right, param_type_hint, current_validator, self.ENTRY_WIDTH
+                    )
+                    grid.addWidget(right_widget, current_row, 4)
+                    self.param_widgets[right_name] = {'widget': right_widget, 'type': param_storage_type}
+
+                    hint_lbl = QLabel(hint_text)
+                    hint_lbl.setObjectName("mutedLabel")
+                    grid.addWidget(hint_lbl, current_row, 5)
+
+                    _track_conditional_widgets(
+                        left_name, [base_label, left_widget, swap_btn, r_label, right_widget, hint_lbl]
+                    )
+
                     tooltip_left = self._get_param_tooltip(func_name, left_name)
                     if tooltip_left:
                         base_label.setToolTip(tooltip_left)
                         left_widget.setToolTip(tooltip_left)
-
-                    processed_names.add(left_name)
-                    current_row += 1
-
-                    # Row 2: Right Parameter
-                    # Col 0: Label
-                    r_label = QLabel(f"{right_name}:")
-                    self.params_scroll_layout.addWidget(r_label, current_row, 0, Qt.AlignLeft)
-
-                    # Col 1: Widget
-                    right_widget = self._create_param_widget(
-                        right_name, disp_right, param_type_hint, current_validator, self.ENTRY_WIDTH
-                    )
-                    self.params_scroll_layout.addWidget(right_widget, current_row, 1)
-                    self.param_widgets[right_name] = {'widget': right_widget, 'type': param_storage_type}
-
-                    # Col 2: Hint
-                    self.params_scroll_layout.addWidget(QLabel(hint_text), current_row, 2)
-
                     tooltip_right = self._get_param_tooltip(func_name, right_name)
                     if tooltip_right:
                         r_label.setToolTip(tooltip_right)
                         right_widget.setToolTip(tooltip_right)
 
+                    processed_names.add(left_name)
                     processed_names.add(right_name)
-                    current_row += 1
                     continue
 
             # 3. Single Parameter
+            grid, current_row = _get_section_grid(section_key)
             base_name_for_pair = None
             is_pair_start = False
             if is_transition and name.startswith('start'):
@@ -1368,7 +1443,7 @@ class VoiceEditorDialog(QDialog): # Standard class name
                 if base_name_for_pair_candidate in transition_pairs and transition_pairs[base_name_for_pair_candidate]['start'] == name:
                     base_name_for_pair = base_name_for_pair_candidate
                     is_pair_start = True
-            
+
             param_type_hint = "any"
             range_hint = self._get_param_range_hint(name if not is_pair_start else base_name_for_pair)
 
@@ -1379,32 +1454,29 @@ class VoiceEditorDialog(QDialog): # Standard class name
                 elif isinstance(value_for_hint, float): param_type_hint = 'float'
                 elif isinstance(value_for_hint, str): param_type_hint = 'bool' if value_for_hint.lower() in ('true', 'false') else 'str'
 
-            param_storage_type = param_type_hint if param_type_hint in ['int','float','bool','str'] else 'str'
+            param_storage_type = param_type_hint if param_type_hint in ['int', 'float', 'bool', 'str'] else 'str'
             hint_text = f"({param_storage_type}{', ' + range_hint if range_hint else ''})"
 
-            # Col 0: Label
-            label_text = f"{name}:"
-            if name == 'leftHigh':
-                label_text = "leftHigh:"
-            
-            base_label = QLabel(label_text)
-            self.params_scroll_layout.addWidget(base_label, current_row, 0, Qt.AlignLeft)
+            base_label = QLabel(f"{name}:")
+            grid.addWidget(base_label, current_row, 0, Qt.AlignLeft)
 
-            # Col 1: Widget
             current_validator = None
             if param_type_hint == 'int': current_validator = QIntValidator(-999999, 999999, self)
-            elif param_type_hint == 'float': 
+            elif param_type_hint == 'float':
                 current_validator = QDoubleValidator(-999999.0, 999999.0, 6, self)
                 current_validator.setNotation(QDoubleValidator.StandardNotation)
 
             widget = self._create_param_widget(
                 name, display_current, param_type_hint, current_validator, self.ENTRY_WIDTH
             )
-            self.params_scroll_layout.addWidget(widget, current_row, 1)
+            grid.addWidget(widget, current_row, 1)
             self.param_widgets[name] = {'widget': widget, 'type': param_storage_type}
 
-            # Col 2: Hint
-            self.params_scroll_layout.addWidget(QLabel(hint_text), current_row, 2)
+            hint_lbl = QLabel(hint_text)
+            hint_lbl.setObjectName("mutedLabel")
+            grid.addWidget(hint_lbl, current_row, 2, 1, 3)
+
+            _track_conditional_widgets(name, [base_label, widget, hint_lbl])
 
             tooltip = self._get_param_tooltip(func_name, name)
             if tooltip:
@@ -1412,8 +1484,13 @@ class VoiceEditorDialog(QDialog): # Standard class name
                 widget.setToolTip(tooltip)
 
             processed_names.add(name)
-            current_row += 1
-        self.params_scroll_layout.setRowStretch(current_row, 1)
+
+        # Add populated collapsible sections in canonical display order
+        for key, _title, _default_exp in section_specs:
+            if key in section_grids:
+                box, _grid, _counter = section_grids[key]
+                self.params_scroll_layout.addWidget(box)
+        self.params_scroll_layout.addStretch(1)
 
         # Apply tooltips to flanger parameters
         for fname, tip in FLANGE_TOOLTIPS.items():
@@ -1428,19 +1505,15 @@ class VoiceEditorDialog(QDialog): # Standard class name
         flange_enable_data = self.param_widgets.get('flangeEnable')
         if flange_enable_data:
             enable_widget = flange_enable_data['widget']
-
-            flange_widgets = []
-            for n, data in self.param_widgets.items():
-                if 'flange' in n.lower() and n != 'flangeEnable':
-                    row_widget = data['widget'].parentWidget()
-                    if row_widget and row_widget not in flange_widgets:
-                        flange_widgets.append(row_widget)
+            flange_box = section_grids.get('flanger', (None,))[0]
 
             def _set_flange_enabled(state):
                 visible = bool(state)
-                for w in flange_widgets:
+                for w in flange_row_widgets:
                     w.setVisible(visible)
                     w.setEnabled(visible)
+                if flange_box is not None and visible:
+                    flange_box.setExpanded(True)
 
             enable_widget.stateChanged.connect(_set_flange_enabled)
             _set_flange_enabled(enable_widget.isChecked())
@@ -1454,19 +1527,15 @@ class VoiceEditorDialog(QDialog): # Standard class name
         spatial_enable_data = self.param_widgets.get('spatialEnable')
         if spatial_enable_data:
             enable_widget = spatial_enable_data['widget']
-
-            spatial_widgets = []
-            for n, data in self.param_widgets.items():
-                if n.lower().startswith('spatial') and n != 'spatialEnable':
-                    row_widget = data['widget'].parentWidget()
-                    if row_widget and row_widget not in spatial_widgets:
-                        spatial_widgets.append(row_widget)
+            spatial_box = section_grids.get('spatial', (None,))[0]
 
             def _set_spatial_enabled(state):
                 visible = bool(state)
-                for w in spatial_widgets:
+                for w in spatial_row_widgets:
                     w.setVisible(visible)
                     w.setEnabled(visible)
+                if spatial_box is not None and visible:
+                    spatial_box.setExpanded(True)
 
             enable_widget.stateChanged.connect(_set_spatial_enabled)
             _set_spatial_enabled(enable_widget.isChecked())

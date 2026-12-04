@@ -16,6 +16,10 @@ from PyQt5.QtWidgets import (
     QWidget,
     QCheckBox,
     QGridLayout,
+    QGroupBox,
+    QTabWidget,
+    QSlider,
+    QFrame,
 )
 from PyQt5.QtCore import Qt, QBuffer, QIODevice
 try:
@@ -63,54 +67,90 @@ class NoiseGeneratorDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Noise Generator")
-        self.resize(400, 0)
+        self.resize(620, 600)
 
         layout = QVBoxLayout(self)
-        form = QFormLayout()
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
         self._end_widgets: list[QWidget] = []
         self._transition_only_widgets: list[QWidget] = []
 
+        # --- Section A: General ---
+        general_group = QGroupBox("General")
+        general_form = QFormLayout(general_group)
+        general_form.setSpacing(8)
+
         # Output file
         file_layout = QHBoxLayout()
+        file_layout.setSpacing(6)
         self.file_edit = QLineEdit("swept_notch_noise.wav")
         self.file_edit.setToolTip("Where to save the generated audio file")
         browse_btn = QPushButton("Browse")
         browse_btn.clicked.connect(self.browse_file)
         file_layout.addWidget(self.file_edit, 1)
         file_layout.addWidget(browse_btn)
-        form.addRow("Output File:", file_layout)
+        general_form.addRow("Output File:", file_layout)
 
-        # Duration
+        # Duration & Sample Rate side by side
+        dur_sr_layout = QHBoxLayout()
+        dur_sr_layout.setSpacing(8)
         self.output_duration_spin = QDoubleSpinBox()
         self.output_duration_spin.setRange(1.0, 100000.0)
         self.output_duration_spin.setValue(60.0)
+        self.output_duration_spin.setSuffix(" s")
         self.output_duration_spin.setToolTip("Length of the output audio in seconds")
-        form.addRow("Duration (s):", self.output_duration_spin)
 
-        # Sample rate
         self.sample_rate_spin = QSpinBox()
         self.sample_rate_spin.setRange(8000, 192000)
         self.sample_rate_spin.setValue(44100)
+        self.sample_rate_spin.setSuffix(" Hz")
         self.sample_rate_spin.setToolTip("Samples per second of the output file")
-        form.addRow("Sample Rate:", self.sample_rate_spin)
+
+        dur_sr_layout.addWidget(self.output_duration_spin, 1)
+        dur_sr_layout.addWidget(QLabel("Sample Rate:"))
+        dur_sr_layout.addWidget(self.sample_rate_spin, 1)
+        general_form.addRow("Duration:", dur_sr_layout)
 
         # Noise type
         self.noise_type_combo = QComboBox()
         self.noise_type_combo.setToolTip("Base noise colour to generate")
-        form.addRow("Noise Type:", self.noise_type_combo)
+        general_form.addRow("Noise Type:", self.noise_type_combo)
 
-        # Transition enable
+        # Optional input file
+        input_layout = QHBoxLayout()
+        input_layout.setSpacing(6)
+        self.input_file_edit = QLineEdit()
+        self.input_file_edit.setPlaceholderText("Optional audio file to process instead of generated noise")
+        self.input_file_edit.setToolTip("Optional file to process instead of generated noise")
+        input_browse = QPushButton("Browse")
+        input_browse.clicked.connect(self.browse_input_file)
+        input_layout.addWidget(self.input_file_edit, 1)
+        input_layout.addWidget(input_browse)
+        general_form.addRow("Input Audio:", input_layout)
+
+        layout.addWidget(general_group)
+
+        # --- Section B: Modulation ---
+        mod_group = QGroupBox("Modulation")
+        mod_form = QFormLayout(mod_group)
+        mod_form.setSpacing(8)
+
+        # Transition & LFO Waveform row
+        trans_wave_layout = QHBoxLayout()
+        trans_wave_layout.setSpacing(10)
         self.transition_check = QCheckBox("Enable Transition")
-        form.addRow("Transition:", self.transition_check)
-
-        # LFO waveform
         self.lfo_waveform_combo = QComboBox()
         self.lfo_waveform_combo.addItems(["Sine", "Triangle"])
         self.lfo_waveform_combo.setToolTip("Shape of the LFO controlling the sweep")
-        form.addRow("LFO Waveform:", self.lfo_waveform_combo)
+        trans_wave_layout.addWidget(self.transition_check)
+        trans_wave_layout.addSpacing(12)
+        trans_wave_layout.addWidget(QLabel("LFO Waveform:"))
+        trans_wave_layout.addWidget(self.lfo_waveform_combo, 1)
+        mod_form.addRow("Mode:", trans_wave_layout)
 
         # LFO freq start/end
         lfo_layout = QHBoxLayout()
+        lfo_layout.setSpacing(8)
         self.lfo_start_spin = QDoubleSpinBox()
         self.lfo_start_spin.setRange(0.0, 10.0)
         self.lfo_start_spin.setDecimals(4)
@@ -122,105 +162,74 @@ class NoiseGeneratorDialog(QDialog):
         self.lfo_end_spin.setValue(1.0 / 12.0)
         self.lfo_end_spin.setToolTip("End LFO frequency")
         lfo_layout.addWidget(QLabel("Start:"))
-        lfo_layout.addWidget(self.lfo_start_spin)
+        lfo_layout.addWidget(self.lfo_start_spin, 1)
         lfo_end_label = QLabel("End:")
         lfo_layout.addWidget(lfo_end_label)
-        lfo_layout.addWidget(self.lfo_end_spin)
+        lfo_layout.addWidget(self.lfo_end_spin, 1)
         self._end_widgets.extend([lfo_end_label, self.lfo_end_spin])
-        form.addRow("LFO Freq (Hz):", lfo_layout)
+        mod_form.addRow("LFO Freq (Hz):", lfo_layout)
 
-        # Number of sweeps
-        self._max_sweeps = 4
-        self.num_sweeps_spin = QSpinBox()
-        self.num_sweeps_spin.setRange(0, self._max_sweeps)
-        self.num_sweeps_spin.setValue(1)
-        self.num_sweeps_spin.setToolTip("How many independent sweeps to apply")
-        self.num_sweeps_spin.valueChanged.connect(self.update_sweep_visibility)
-        form.addRow("Num Sweeps:", self.num_sweeps_spin)
+        def _make_phase_slider_pair(spin: QSpinBox) -> tuple[QSlider, QWidget]:
+            container = QWidget()
+            row = QHBoxLayout(container)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            slider = QSlider(Qt.Horizontal)
+            slider.setRange(0, 360)
+            slider.setValue(spin.value())
+            slider.valueChanged.connect(spin.setValue)
+            spin.valueChanged.connect(slider.setValue)
+            row.addWidget(slider, 1)
+            row.addWidget(spin)
+            return slider, container
 
-        # Sweep frequency ranges
-        self.sweep_rows = []
-        default_values = [
-            (1000, 10000),
-            (500, 1000),
-            (1850, 3350),
-            (4000, 8000),
-        ]
-        for i in range(self._max_sweeps):
-            row_widget = QWidget()
-            row_layout = QGridLayout(row_widget)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-
-            default_min, default_max = (
-                default_values[i] if i < len(default_values) else default_values[-1]
-            )
-            s_min = QSpinBox(); s_min.setRange(20, 20000); s_min.setValue(default_min)
-            e_min = QSpinBox(); e_min.setRange(20, 20000); e_min.setValue(default_min)
-            s_max = QSpinBox(); s_max.setRange(20, 22050); s_max.setValue(default_max)
-            e_max = QSpinBox(); e_max.setRange(20, 22050); e_max.setValue(default_max)
-            s_q = QSpinBox(); s_q.setRange(1, 1000); s_q.setValue(25)
-            e_q = QSpinBox(); e_q.setRange(1, 1000); e_q.setValue(25)
-            s_casc = QSpinBox(); s_casc.setRange(1, 20); s_casc.setValue(10)
-            e_casc = QSpinBox(); e_casc.setRange(1, 20); e_casc.setValue(10)
-
-            row_layout.addWidget(QLabel("Start Min:"), 0, 0)
-            row_layout.addWidget(s_min, 0, 1)
-            end_min_label = QLabel("End Min:")
-            row_layout.addWidget(end_min_label, 0, 2)
-            row_layout.addWidget(e_min, 0, 3)
-            row_layout.addWidget(QLabel("Start Max:"), 1, 0)
-            row_layout.addWidget(s_max, 1, 1)
-            end_max_label = QLabel("End Max:")
-            row_layout.addWidget(end_max_label, 1, 2)
-            row_layout.addWidget(e_max, 1, 3)
-            row_layout.addWidget(QLabel("Start Q:"), 2, 0)
-            row_layout.addWidget(s_q, 2, 1)
-            end_q_label = QLabel("End Q:")
-            row_layout.addWidget(end_q_label, 2, 2)
-            row_layout.addWidget(e_q, 2, 3)
-            row_layout.addWidget(QLabel("Start Casc:"), 3, 0)
-            row_layout.addWidget(s_casc, 3, 1)
-            end_casc_label = QLabel("End Casc:")
-            row_layout.addWidget(end_casc_label, 3, 2)
-            row_layout.addWidget(e_casc, 3, 3)
-            self._end_widgets.extend(
-                [end_min_label, e_min, end_max_label, e_max, end_q_label, e_q, end_casc_label, e_casc]
-            )
-
-            form.addRow(f"Sweep {i+1}:", row_widget)
-            self.sweep_rows.append(
-                (row_widget, s_min, e_min, s_max, e_max, s_q, e_q, s_casc, e_casc)
-            )
-
-        self.update_sweep_visibility(self.num_sweeps_spin.value())
-
-
-        # LFO phase offset start/end
+        # LFO phase offset start/end with sliders
         phase_layout = QHBoxLayout()
-        self.lfo_phase_start_spin = QSpinBox(); self.lfo_phase_start_spin.setRange(0, 360); self.lfo_phase_start_spin.setValue(0)
-        self.lfo_phase_end_spin = QSpinBox(); self.lfo_phase_end_spin.setRange(0, 360); self.lfo_phase_end_spin.setValue(0)
+        phase_layout.setSpacing(8)
+        self.lfo_phase_start_spin = QSpinBox()
+        self.lfo_phase_start_spin.setRange(0, 360)
+        self.lfo_phase_start_spin.setValue(0)
+        self.lfo_phase_start_spin.setSuffix("°")
+        self.lfo_phase_end_spin = QSpinBox()
+        self.lfo_phase_end_spin.setRange(0, 360)
+        self.lfo_phase_end_spin.setValue(0)
+        self.lfo_phase_end_spin.setSuffix("°")
+        self._lfo_phase_start_slider, lfo_phase_start_box = _make_phase_slider_pair(self.lfo_phase_start_spin)
+        self._lfo_phase_end_slider, lfo_phase_end_box = _make_phase_slider_pair(self.lfo_phase_end_spin)
         phase_layout.addWidget(QLabel("Start:"))
-        phase_layout.addWidget(self.lfo_phase_start_spin)
+        phase_layout.addWidget(lfo_phase_start_box, 1)
         lfo_phase_end_label = QLabel("End:")
         phase_layout.addWidget(lfo_phase_end_label)
-        phase_layout.addWidget(self.lfo_phase_end_spin)
-        self._end_widgets.extend([lfo_phase_end_label, self.lfo_phase_end_spin])
-        form.addRow("LFO Phase Offset (deg):", phase_layout)
+        phase_layout.addWidget(lfo_phase_end_box, 1)
+        self._end_widgets.extend([lfo_phase_end_label, lfo_phase_end_box])
+        mod_form.addRow("LFO Phase Offset:", phase_layout)
 
-        # Intra-channel offset start/end
+        # Intra-channel phase offset start/end with sliders
         intra_layout = QHBoxLayout()
-        self.intra_phase_start_spin = QSpinBox(); self.intra_phase_start_spin.setRange(0, 360); self.intra_phase_start_spin.setValue(0)
-        self.intra_phase_end_spin = QSpinBox(); self.intra_phase_end_spin.setRange(0, 360); self.intra_phase_end_spin.setValue(0)
+        intra_layout.setSpacing(8)
+        self.intra_phase_start_spin = QSpinBox()
+        self.intra_phase_start_spin.setRange(0, 360)
+        self.intra_phase_start_spin.setValue(0)
+        self.intra_phase_start_spin.setSuffix("°")
+        self.intra_phase_end_spin = QSpinBox()
+        self.intra_phase_end_spin.setRange(0, 360)
+        self.intra_phase_end_spin.setValue(0)
+        self.intra_phase_end_spin.setSuffix("°")
+        self._intra_phase_start_slider, intra_phase_start_box = _make_phase_slider_pair(self.intra_phase_start_spin)
+        self._intra_phase_end_slider, intra_phase_end_box = _make_phase_slider_pair(self.intra_phase_end_spin)
         intra_layout.addWidget(QLabel("Start:"))
-        intra_layout.addWidget(self.intra_phase_start_spin)
+        intra_layout.addWidget(intra_phase_start_box, 1)
         intra_phase_end_label = QLabel("End:")
         intra_layout.addWidget(intra_phase_end_label)
-        intra_layout.addWidget(self.intra_phase_end_spin)
-        self._end_widgets.extend([intra_phase_end_label, self.intra_phase_end_spin])
-        form.addRow("Intra-Phase Offset (deg):", intra_layout)
+        intra_layout.addWidget(intra_phase_end_box, 1)
+        self._end_widgets.extend([intra_phase_end_label, intra_phase_end_box])
+        mod_form.addRow("Intra-Phase Offset:", intra_layout)
 
         # Initial offset and transition duration
-        offset_layout = QHBoxLayout()
+        self._offset_row_widget = QWidget()
+        offset_layout = QHBoxLayout(self._offset_row_widget)
+        offset_layout.setContentsMargins(0, 0, 0, 0)
+        offset_layout.setSpacing(8)
         self.initial_offset_spin = QDoubleSpinBox()
         self.initial_offset_spin.setRange(0.0, 10000.0)
         self.initial_offset_spin.setDecimals(3)
@@ -233,42 +242,132 @@ class NoiseGeneratorDialog(QDialog):
         self.transition_duration_spin.setToolTip("Duration of the transition")
         initial_offset_label = QLabel("Init:")
         offset_layout.addWidget(initial_offset_label)
-        offset_layout.addWidget(self.initial_offset_spin)
+        offset_layout.addWidget(self.initial_offset_spin, 1)
         transition_duration_label = QLabel("Duration:")
         offset_layout.addWidget(transition_duration_label)
-        offset_layout.addWidget(self.transition_duration_spin)
+        offset_layout.addWidget(self.transition_duration_spin, 1)
+        self._offset_row_label = QLabel("Offset & Duration (s):")
         self._transition_only_widgets.extend(
-            [initial_offset_label, self.initial_offset_spin, transition_duration_label, self.transition_duration_spin]
+            [
+                self._offset_row_label,
+                self._offset_row_widget,
+                initial_offset_label,
+                self.initial_offset_spin,
+                transition_duration_label,
+                self.transition_duration_spin,
+            ]
         )
-        form.addRow("Offset & Duration (s):", offset_layout)
+        mod_form.addRow(self._offset_row_label, self._offset_row_widget)
 
-        # Optional input file
-        input_layout = QHBoxLayout()
-        self.input_file_edit = QLineEdit()
-        self.input_file_edit.setToolTip("Optional file to process instead of generated noise")
-        input_browse = QPushButton("Browse")
-        input_browse.clicked.connect(self.browse_input_file)
-        input_layout.addWidget(self.input_file_edit, 1)
-        input_layout.addWidget(input_browse)
-        form.addRow("Input Audio (optional):", input_layout)
+        layout.addWidget(mod_group)
 
-        layout.addLayout(form)
+        # --- Section C: Dynamic Sweeps ---
+        sweeps_group = QGroupBox("Dynamic Sweeps")
+        sweeps_vbox = QVBoxLayout(sweeps_group)
+        sweeps_vbox.setSpacing(8)
 
-        button_row = QHBoxLayout()
+        num_sweeps_row = QHBoxLayout()
+        num_sweeps_row.addWidget(QLabel("Active Sweeps:"))
+        self._max_sweeps = 4
+        self.num_sweeps_spin = QSpinBox()
+        self.num_sweeps_spin.setRange(0, self._max_sweeps)
+        self.num_sweeps_spin.setValue(1)
+        self.num_sweeps_spin.setToolTip("How many independent sweeps to apply")
+        self.num_sweeps_spin.valueChanged.connect(self.update_sweep_visibility)
+        num_sweeps_row.addWidget(self.num_sweeps_spin)
+        num_sweeps_row.addStretch(1)
+        sweeps_vbox.addLayout(num_sweeps_row)
+
+        self.sweep_tabs = QTabWidget()
+        self.sweep_rows = []
+        default_values = [
+            (1000, 10000),
+            (500, 1000),
+            (1850, 3350),
+            (4000, 8000),
+        ]
+        for i in range(self._max_sweeps):
+            row_widget = QWidget()
+            row_layout = QGridLayout(row_widget)
+            row_layout.setContentsMargins(10, 10, 10, 10)
+            row_layout.setHorizontalSpacing(10)
+            row_layout.setVerticalSpacing(8)
+
+            default_min, default_max = (
+                default_values[i] if i < len(default_values) else default_values[-1]
+            )
+            s_min = QSpinBox(); s_min.setRange(20, 20000); s_min.setValue(default_min); s_min.setSuffix(" Hz")
+            e_min = QSpinBox(); e_min.setRange(20, 20000); e_min.setValue(default_min); e_min.setSuffix(" Hz")
+            s_max = QSpinBox(); s_max.setRange(20, 22050); s_max.setValue(default_max); s_max.setSuffix(" Hz")
+            e_max = QSpinBox(); e_max.setRange(20, 22050); e_max.setValue(default_max); e_max.setSuffix(" Hz")
+            s_q = QSpinBox(); s_q.setRange(1, 1000); s_q.setValue(25)
+            e_q = QSpinBox(); e_q.setRange(1, 1000); e_q.setValue(25)
+            s_casc = QSpinBox(); s_casc.setRange(1, 20); s_casc.setValue(10)
+            e_casc = QSpinBox(); e_casc.setRange(1, 20); e_casc.setValue(10)
+
+            row_layout.addWidget(QLabel("Start Min:"), 0, 0)
+            row_layout.addWidget(s_min, 0, 1)
+            end_min_label = QLabel("End Min:")
+            row_layout.addWidget(end_min_label, 0, 2)
+            row_layout.addWidget(e_min, 0, 3)
+
+            row_layout.addWidget(QLabel("Start Max:"), 1, 0)
+            row_layout.addWidget(s_max, 1, 1)
+            end_max_label = QLabel("End Max:")
+            row_layout.addWidget(end_max_label, 1, 2)
+            row_layout.addWidget(e_max, 1, 3)
+
+            row_layout.addWidget(QLabel("Start Q:"), 2, 0)
+            row_layout.addWidget(s_q, 2, 1)
+            end_q_label = QLabel("End Q:")
+            row_layout.addWidget(end_q_label, 2, 2)
+            row_layout.addWidget(e_q, 2, 3)
+
+            row_layout.addWidget(QLabel("Start Casc:"), 3, 0)
+            row_layout.addWidget(s_casc, 3, 1)
+            end_casc_label = QLabel("End Casc:")
+            row_layout.addWidget(end_casc_label, 3, 2)
+            row_layout.addWidget(e_casc, 3, 3)
+
+            row_layout.setColumnStretch(1, 1)
+            row_layout.setColumnStretch(3, 1)
+            self._end_widgets.extend(
+                [end_min_label, e_min, end_max_label, e_max, end_q_label, e_q, end_casc_label, e_casc]
+            )
+
+            self.sweep_tabs.addTab(row_widget, f"Sweep {i + 1}")
+            self.sweep_rows.append(
+                (row_widget, s_min, e_min, s_max, e_max, s_q, e_q, s_casc, e_casc)
+            )
+
+        sweeps_vbox.addWidget(self.sweep_tabs)
+        layout.addWidget(sweeps_group)
+
+        self.update_sweep_visibility(self.num_sweeps_spin.value())
+
+        # --- Footer Control Dock ---
+        footer_frame = QFrame()
+        footer_frame.setObjectName("transportBar")
+        button_row = QHBoxLayout(footer_frame)
+        button_row.setContentsMargins(8, 8, 8, 8)
+        button_row.setSpacing(6)
+
         self.load_btn = QPushButton("Load")
         self.load_btn.clicked.connect(self.load_settings)
         self.save_btn = QPushButton("Save")
-        self.save_btn.setDefault(True)
         self.save_btn.clicked.connect(self.save_settings)
         self.colored_btn = QPushButton("Colored Noise...")
         self.colored_btn.clicked.connect(self.open_colored_noise_dialog)
-        self.generate_btn = QPushButton("Generate")
-        self.generate_btn.clicked.connect(self.on_generate)
         self.test_btn = QPushButton("Test")
         self.test_btn.clicked.connect(self.on_test)
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.clicked.connect(self.on_stop)
         self.stop_btn.setEnabled(False)
+        self.generate_btn = QPushButton("Generate")
+        self.generate_btn.setObjectName("primaryAction")
+        self.generate_btn.setDefault(True)
+        self.generate_btn.clicked.connect(self.on_generate)
+
         self.audio_output = None
         self.audio_buffer = None
         button_row.addWidget(self.load_btn)
@@ -278,7 +377,7 @@ class NoiseGeneratorDialog(QDialog):
         button_row.addWidget(self.test_btn)
         button_row.addWidget(self.stop_btn)
         button_row.addWidget(self.generate_btn)
-        layout.addLayout(button_row)
+        layout.addWidget(footer_frame)
 
         if not QT_MULTIMEDIA_AVAILABLE:
             self.test_btn.setEnabled(False)
@@ -394,8 +493,18 @@ class NoiseGeneratorDialog(QDialog):
         self._loaded_color_names[key] = params.get("name", noise_type)
 
     def update_sweep_visibility(self, count):
+        count = max(0, min(int(count), len(self.sweep_rows)))
+        self.sweep_tabs.setEnabled(count > 0)
         for i, (row_widget, *_rest) in enumerate(self.sweep_rows):
-            row_widget.setVisible(i < count)
+            active = i < count
+            self.sweep_tabs.setTabEnabled(i, active)
+            self.sweep_tabs.setTabText(
+                i,
+                f"Sweep {i + 1}" if active else f"Sweep {i + 1} (Inactive)",
+            )
+            row_widget.setEnabled(active)
+        if count > 0 and self.sweep_tabs.currentIndex() >= count:
+            self.sweep_tabs.setCurrentIndex(0)
 
     def on_transition_toggled(self, enabled: bool) -> None:
         for widget in self._end_widgets:
